@@ -1,0 +1,1 @@
+blender --command extension server-generate --repo-dir "C:\Users\breum/OneDrive/Documenten/Code/Bonk/Bonk"

@@ -63,13 +63,17 @@ license = [
 # files = "Import/export FBX from/to disk"
 # clipboard = "Copy and paste bone transforms"
 
-# # Optional: advanced build settings.
-# # https://docs.blender.org/manual/en/latest/advanced/command_line/extension_arguments.html#command-line-args-extension-build
-# [build]
-# # These are the default build excluded patterns.
-# # You only need to edit them if you want different options.
-# paths_exclude_pattern = [
-#   "__pycache__/",
-#   "/.git/",
-#   "/*.zip",
-# ]
+# Build settings: keep the release tooling and repository files out of Bonk.zip.
+# https://docs.blender.org/manual/en/latest/advanced/command_line/extension_arguments.html#command-line-args-extension-build
+[build]
+paths_exclude_pattern = [
+  "__pycache__/",
+  "/.git/",
+  "/.github/",
+  "/.gitignore",
+  "/.vscode/",
+  "/*.zip",
+  "/index.json",
+  "/*.bat",
+  "/tools/",
+]

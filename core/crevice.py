@@ -1,0 +1,225 @@
+"""Crevice / strip UV mapping onto the POM decal atlas."""
+
+import bmesh
+import bpy
+
+from .utils import BonkError, add_modifier, make_active, set_mesh_select_mode, set_mode
+
+# V coordinates of the crevice row on the POM decal atlas.
+CREVICE_V_TOP = 0.996
+CREVICE_V_BOTTOM = 0.979
+CREVICE_MATERIAL = "POM_Decals_01"
+
+
+def make_crevice(width):
+    """Inset all faces of the active mesh, keep only the inset ring and UV it as crevices."""
+    bpy.ops.object.editmode_toggle()
+    bpy.ops.mesh.select_all(action='SELECT')
+    bpy.ops.mesh.inset(thickness=width, depth=0)
+    bpy.ops.mesh.delete(type='FACE')
+    bpy.ops.mesh.select_all(action='INVERT')
+    return multi_auto_crevice_uv()
+
+
+def _add_world_geometry(bm, obj, depsgraph, side_layer, side):
+    """Append the evaluated mesh of ``obj`` (world space) to ``bm``, tagging its faces."""
+    evaluated = obj.evaluated_get(depsgraph)
+    mesh = evaluated.to_mesh()
+    try:
+        matrix = obj.matrix_world
+        verts = [bm.verts.new(matrix @ v.co) for v in mesh.vertices]
+        for poly in mesh.polygons:
+            try:
+                face = bm.faces.new([verts[i] for i in poly.vertices])
+            except ValueError:
+                continue  # duplicate face
+            face[side_layer] = side
+            face.select = side == 1
+    finally:
+        evaluated.to_mesh_clear()
+
+
+def _snap_cut_slivers(bm, orig_layer, min_length):
+    """Merge knife vertices into an original vertex closer than ``min_length``.
+
+    The bevel slides along the edges leaving the cut; one shorter than the bevel
+    offset makes it overshoot the next vertex and leave the surface. The merged
+    vertex is an original one, so it is exactly on the surface, and the true
+    intersection stays inside the strip (it moves by less than half the width).
+    """
+    targetmap = {}
+    for e in bm.edges:
+        a, b = e.verts
+        if bool(a[orig_layer]) == bool(b[orig_layer]) or e.calc_length() >= min_length:
+            continue
+        cut, keep = (a, b) if b[orig_layer] else (b, a)
+        if cut not in targetmap and keep not in targetmap:
+            targetmap[cut] = keep
+    if targetmap:
+        bmesh.ops.weld_verts(bm, targetmap=targetmap)
+        for keep in set(targetmap.values()):
+            keep[orig_layer] = 0  # now part of the cut line
+
+
+def strip_intersection(active, other, width):
+    """Crevice strip along the line where ``other`` intersects ``active``.
+
+    The strip is ``width`` wide, centered on the intersection, and lies on the
+    surface of ``active`` (it follows its faces, also across edges). It is UVed like
+    Make Crevice. Returns the new strip object, left active and selected.
+    """
+    depsgraph = bpy.context.evaluated_depsgraph_get()
+    bm = bmesh.new()
+    side_layer = bm.faces.layers.int.new("bonk_side")
+    _add_world_geometry(bm, active, depsgraph, side_layer, 0)
+    _add_world_geometry(bm, other, depsgraph, side_layer, 1)
+    bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=1e-6)
+    # Vertices created by the knife keep the default 0: that is how cut edges are found.
+    orig_layer = bm.verts.layers.int.new("bonk_orig")
+    for v in bm.verts:
+        v[orig_layer] = 1
+
+    mesh = bpy.data.meshes.new(active.name + "_Strip")
+    bm.to_mesh(mesh)
+    bm.free()
+    strip = bpy.data.objects.new(mesh.name, mesh)
+    for col in active.users_collection:
+        col.objects.link(strip)
+
+    try:
+        make_active(strip, deselect_others=True)
+        set_mode('EDIT')
+        set_mesh_select_mode('FACE')
+        # Selection = the other object's faces, so the knife cuts both sides.
+        bpy.ops.mesh.intersect(mode='SELECT_UNSELECT', separate_mode='CUT')
+
+        bm = bmesh.from_edit_mesh(mesh)
+        side_layer = bm.faces.layers.int["bonk_side"]
+        orig_layer = bm.verts.layers.int["bonk_orig"]
+        bmesh.ops.delete(bm, geom=[f for f in bm.faces if f[side_layer] == 1], context='FACES')
+        _snap_cut_slivers(bm, orig_layer, width / 2.0)
+        # Edges along the cut: both ends are knife vertices (bridge edges the knife
+        # adds to connect an inner loop to the face border have one original end).
+        cut_edges = [e for e in bm.edges
+                     if e.link_faces and not any(v[orig_layer] for v in e.verts)]
+        if not cut_edges:
+            raise BonkError(f"'{other.name}' does not intersect '{active.name}'")
+        for elem in (*bm.verts, *bm.edges, *bm.faces):
+            elem.select = False
+        for e in cut_edges:
+            e.select = True
+        bm.select_flush_mode()
+        bmesh.update_edit_mesh(mesh)
+
+        # A bevel lays its faces on the neighbouring faces: the strip follows the
+        # active surface. Keep only the bevel faces.
+        set_mesh_select_mode('EDGE')
+        # No overlap clamp: Blender clamps the whole bevel at once, so a single short
+        # edge would make the entire strip thin (slivers are removed above instead).
+        bpy.ops.mesh.bevel(offset=width / 2.0, offset_pct=0, segments=1, affect='EDGES',
+                           clamp_overlap=False)
+        set_mesh_select_mode('FACE')
+        bpy.ops.mesh.select_all(action='INVERT')
+        bpy.ops.mesh.delete(type='FACE')
+        set_mode('OBJECT')
+    except BaseException:
+        set_mode('OBJECT')
+        bpy.data.objects.remove(strip)
+        bpy.data.meshes.remove(mesh)
+        raise
+
+    for name in ("bonk_side", "bonk_orig"):
+        if name in mesh.attributes:
+            mesh.attributes.remove(mesh.attributes[name])
+    strip = multi_auto_crevice_uv(use_id=True)
+    strip.name = active.name + "_Strip"
+    return strip
+
+
+def multi_auto_crevice_uv(use_id=True):
+    """Split the active mesh into loose parts, crevice-UV each one, then join them back.
+
+    Returns the joined object (also left active and selected).
+    """
+    set_mode('EDIT')
+    bpy.ops.mesh.select_all(action='SELECT')
+    bpy.ops.mesh.separate(type='LOOSE')
+    set_mode('OBJECT')
+
+    parts = list(bpy.context.selected_objects)
+    for part in parts:
+        make_active(part, deselect_others=True)
+        auto_crevice_uv(part, use_id)
+        add_modifier(part, 'DISPLACE', strength=0.01)
+        bpy.ops.object.shade_auto_smooth()
+
+    bpy.ops.object.select_all(action='DESELECT')
+    for part in parts:
+        part.select_set(True)
+    bpy.ops.object.convert(target='MESH')
+    bpy.context.view_layer.objects.active = bpy.context.selected_objects[0]
+    bpy.ops.object.join()
+    return bpy.context.active_object
+
+
+def auto_crevice_uv(obj, use_id=True):
+    """Lay a single strip out along the crevice row of the decal atlas."""
+    if not obj.data.polygons:
+        return
+
+    set_mode('EDIT')
+    bpy.ops.mesh.select_all(action='SELECT')
+    bpy.context.scene.tool_settings.use_uv_select_sync = False
+    bpy.ops.uv.cube_project(cube_size=1)
+    bpy.ops.uv.select_all(action='SELECT')
+    bpy.ops.uv.uv_squares_by_shape()  # provided by the UV Squares add-on
+    set_mode('OBJECT')
+
+    _remap_strip_uvs(obj)
+    _assign_crevice_material(obj, CREVICE_MATERIAL + ("_id" if use_id else ""))
+
+
+def _remap_strip_uvs(obj):
+    uv_data = obj.data.uv_layers.active.data
+    loop_indices = [i for face in obj.data.polygons for i in face.loop_indices]
+    uvs = [uv_data[i].uv for i in loop_indices]
+
+    xs = sorted({uv[0] for uv in uvs})
+    ys = sorted({uv[1] for uv in uvs})
+
+    # ``axis`` is the UV axis running along the strip: the one with the most cuts.
+    if len(xs) != len(ys):
+        axis = 1 if len(ys) > len(xs) else 0
+    elif len(xs) == 2:
+        # Single quad (4 vertices): no cuts to count, the strip runs along its
+        # longest side.
+        axis = 0 if xs[-1] - xs[0] >= ys[-1] - ys[0] else 1
+    else:
+        return  # Not a strip: leave the cube projection untouched.
+    rows = ys if axis == 0 else xs
+
+    top_rows = set(rows[0:-1:2])
+    max_u, min_u = 0.0, 1e6
+    for uv in uvs:
+        u = uv[axis]
+        new_v = CREVICE_V_TOP if uv[1 - axis] in top_rows else CREVICE_V_BOTTOM
+        uv[:] = (u, new_v)
+        max_u = max(max_u, u)
+        min_u = min(min_u, u)
+
+    div = max(1.0, abs(max_u - min_u))
+    if div != 1.0:
+        for uv in uvs:
+            uv[0] /= div
+
+
+def _assign_crevice_material(obj, mat_name):
+    material = bpy.data.materials.get(mat_name) or bpy.data.materials.new(mat_name)
+    if not obj.material_slots:
+        bpy.ops.object.material_slot_add()
+    obj.material_slots[0].material = material
+    set_mode('EDIT')
+    bpy.ops.mesh.select_all(action='SELECT')
+    obj.active_material_index = 0
+    bpy.ops.object.material_slot_assign()
+    set_mode('OBJECT')
