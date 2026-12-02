@@ -2,6 +2,7 @@
 
 import bmesh
 import bpy
+from mathutils.bvhtree import BVHTree
 
 from .utils import BonkError, add_modifier, make_active, set_mesh_select_mode, set_mode
 
@@ -180,6 +181,36 @@ def _snap_cut_slivers(bm, orig_layer, min_length):
             keep[orig_layer] = 0  # now part of the cut line
 
 
+def _tag_cut_edges(bm, side_layer, orig_layer):
+    """Tag (edge layer ``bonk_cut``) the active-side edges lying along the intersection.
+
+    Both ends must be knife vertices (bridge edges the knife adds to link an inner
+    loop to a face border have an original end) and the edge must lie on the other
+    object's surface. The second test rejects pieces of the active mesh's own edges
+    that run *inside* the other object between two crossing points: both their ends
+    are knife vertices too, and bevelling them would fill the cut region. The tag is
+    kept on the edges themselves so it survives the sliver snapping that follows.
+    """
+    other_faces = [f for f in bm.faces if f[side_layer] == 1]
+    bm.verts.index_update()
+    surface = BVHTree.FromPolygons([v.co for v in bm.verts],
+                                   [[v.index for v in f.verts] for f in other_faces])
+    size = max((max(c) - min(c) for c in zip(*(v.co for f in other_faces for v in f.verts))), default=1.0)
+    tolerance = max(size, 1e-6) * 1e-4
+
+    layer = bm.edges.layers.int.new("bonk_cut")
+    for e in bm.edges:
+        if any(v[orig_layer] for v in e.verts):
+            continue
+        if not any(f[side_layer] == 0 for f in e.link_faces):
+            continue
+        middle = (e.verts[0].co + e.verts[1].co) * 0.5
+        hit = surface.find_nearest(middle)
+        if hit[0] is not None and hit[3] <= tolerance:
+            e[layer] = 1
+    return layer
+
+
 def strip_intersection(active, other, width):
     """Crevice strip along the line where ``other`` intersects ``active``.
 
@@ -215,31 +246,30 @@ def strip_intersection(active, other, width):
         bm = bmesh.from_edit_mesh(mesh)
         side_layer = bm.faces.layers.int["bonk_side"]
         orig_layer = bm.verts.layers.int["bonk_orig"]
+        cut_layer = _tag_cut_edges(bm, side_layer, orig_layer)
         bmesh.ops.delete(bm, geom=[f for f in bm.faces if f[side_layer] == 1], context='FACES')
         _snap_cut_slivers(bm, orig_layer, width / 2.0)
-        # Edges along the cut: both ends are knife vertices (bridge edges the knife
-        # adds to connect an inner loop to the face border have one original end).
-        cut_edges = [e for e in bm.edges
-                     if e.link_faces and not any(v[orig_layer] for v in e.verts)]
+        cut_edges = [e for e in bm.edges if e.link_faces and e[cut_layer]]
         if not cut_edges:
             raise BonkError(f"'{other.name}' does not intersect '{active.name}'")
-        for elem in (*bm.verts, *bm.edges, *bm.faces):
-            elem.select = False
-        for e in cut_edges:
-            e.select = True
-        bm.select_flush_mode()
-        bmesh.update_edit_mesh(mesh)
-
         # A bevel lays its faces on the neighbouring faces: the strip follows the
-        # active surface. Keep only the bevel faces.
-        set_mesh_select_mode('EDGE')
-        # No overlap clamp: Blender clamps the whole bevel at once, so a single short
-        # edge would make the entire strip thin (slivers are removed above instead).
-        bpy.ops.mesh.bevel(offset=width / 2.0, offset_pct=0, segments=1, affect='EDGES',
-                           clamp_overlap=False)
-        set_mesh_select_mode('FACE')
-        bpy.ops.mesh.select_all(action='INVERT')
-        bpy.ops.mesh.delete(type='FACE')
+        # active surface. No overlap clamp: Blender clamps the whole bevel at once, so
+        # a single short edge would make the entire strip thin (slivers are removed
+        # above instead).
+        cut_verts = list({v for e in cut_edges for v in e.verts})
+        result = bmesh.ops.bevel(bm, geom=cut_verts + cut_edges, offset=width / 2.0,
+                                 offset_type='OFFSET', segments=1, profile=0.5, affect='EDGES',
+                                 clamp_overlap=False, loop_slide=True)
+        # Keep exactly the faces the bevel made. (Selecting them instead would also
+        # keep any region enclosed by the cut: in edge mode a face whose edges are all
+        # selected counts as selected.)
+        strip_faces = result["faces"]
+        for f in bm.faces:
+            f.select = False
+        for f in strip_faces:
+            f.select = True
+        bmesh.ops.delete(bm, geom=[f for f in bm.faces if not f.select], context='FACES')
+        bmesh.update_edit_mesh(mesh)
         set_mode('OBJECT')
     except BaseException:
         set_mode('OBJECT')
@@ -247,7 +277,7 @@ def strip_intersection(active, other, width):
         bpy.data.meshes.remove(mesh)
         raise
 
-    for name in ("bonk_side", "bonk_orig"):
+    for name in ("bonk_side", "bonk_orig", "bonk_cut"):
         if name in mesh.attributes:
             mesh.attributes.remove(mesh.attributes[name])
     strip = multi_auto_crevice_uv(use_id=True)
