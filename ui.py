@@ -92,6 +92,7 @@ class VIEW3D_PT_bonk_topology(BonkPanel, bpy.types.Panel):
         layout.operator("mesh.cylinder_resolution", text="Change Cylinder Resolution",
                         icon='MESH_CYLINDER')
         layout.operator("mesh.reconstruct_spline", text="Reconstruct Spline", icon='CURVE_BEZCURVE')
+        layout.operator("mesh.flip_normals_to_view", text="Flip Normals to View", icon='NORMALS_FACE')
 
 
 class VIEW3D_PT_bonk_scene(BonkPanel, bpy.types.Panel):

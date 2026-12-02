@@ -4,11 +4,14 @@ import math
 
 import bmesh
 import bpy
-from bpy.props import BoolProperty, EnumProperty, FloatProperty, IntProperty, StringProperty
+from bpy.props import (
+    BoolProperty, EnumProperty, FloatProperty, FloatVectorProperty, IntProperty, StringProperty,
+)
+from mathutils import Matrix
 
 from .core import (
     collection_colors, crevice, curve, id_materials, instances, lod, modeling, rotation, text_decal,
-    unbevel,
+    unbevel, view_normals,
 )
 from .core.utils import BonkError, is_collection_instance
 from .properties import ROTATION_MODES
@@ -336,6 +339,72 @@ class MESH_OT_cylinder_resolution(BonkOperator, bpy.types.Operator):
             return "Factor between -1 and 1: nothing changed"
 
 
+class MESH_OT_flip_normals_to_view(BonkOperator, bpy.types.Operator):
+    bl_idname = "mesh.flip_normals_to_view"
+    bl_label = "Flip Normals to View"
+    bl_description = ("Flip the faces showing their back to the current 3D view (red in Face "
+                      "Orientation). By default only the ones you can actually see: on screen "
+                      "and not hidden behind other geometry. In Edit Mode: selected faces only")
+
+    visible_only: BoolProperty(
+        name="Visible Only",
+        description=("Only flip back faces you can see (on screen, not hidden by other objects). "
+                     "Off: flip every face pointing away from the view"),
+        default=True,
+    )
+
+    # The view is captured when the tool is used, so a redo uses the same view.
+    view_matrix: FloatVectorProperty(size=16, options={'HIDDEN', 'SKIP_SAVE'})
+    screen_matrix: FloatVectorProperty(size=16, options={'HIDDEN', 'SKIP_SAVE'})
+    perspective: BoolProperty(options={'HIDDEN', 'SKIP_SAVE'})
+    captured: BoolProperty(options={'HIDDEN', 'SKIP_SAVE'})
+
+    @classmethod
+    def poll(cls, context):
+        return (context.space_data is not None and context.space_data.type == 'VIEW_3D'
+                and context.mode in {'OBJECT', 'EDIT_MESH'}
+                and any(o.type == 'MESH' for o in _target_meshes(context)))
+
+    def _capture_view(self, context):
+        rv3d = context.space_data.region_3d
+        self.view_matrix = _flatten(rv3d.view_matrix)
+        self.screen_matrix = _flatten(rv3d.perspective_matrix)
+        self.perspective = rv3d.is_perspective
+        self.captured = True
+
+    def invoke(self, context, event):
+        self._capture_view(context)
+        return self.execute(context)
+
+    def run(self, context):
+        if not self.captured:
+            self._capture_view(context)
+        view = view_normals.View.from_matrices(
+            _unflatten(self.view_matrix), self.perspective, _unflatten(self.screen_matrix))
+        targets = [(obj, obj.mode == 'EDIT' and _has_selected_faces(obj))
+                   for obj in _target_meshes(context)]
+        flipped = view_normals.flip_back_faces(context, targets, view, self.visible_only)
+        return f"Flipped {flipped} face(s)"
+
+
+def _flatten(matrix):
+    return [matrix[r][c] for r in range(4) for c in range(4)]
+
+
+def _unflatten(values):
+    return Matrix([values[r * 4:(r + 1) * 4] for r in range(4)])
+
+
+def _target_meshes(context):
+    if context.mode == 'EDIT_MESH':
+        return [o for o in context.objects_in_mode if o.type == 'MESH']
+    return [o for o in context.selected_objects if o.type == 'MESH']
+
+
+def _has_selected_faces(obj):
+    return any(f.select for f in bmesh.from_edit_mesh(obj.data).faces)
+
+
 class MESH_OT_reconstruct_spline(BonkOperator, bpy.types.Operator):
     bl_idname = "mesh.reconstruct_spline"
     bl_label = "Reconstruct Spline"
@@ -533,6 +602,7 @@ classes = (
     MESH_OT_strip_intersection,
     MESH_OT_add_text_decal,
     MESH_OT_cylinder_resolution,
+    MESH_OT_flip_normals_to_view,
     MESH_OT_reconstruct_spline,
     MESH_OT_bake_collection_instance,
     MESH_OT_remove_bevels,

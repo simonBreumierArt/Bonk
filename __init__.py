@@ -14,6 +14,7 @@ if "bpy" in locals():
         core.utils, core.uv, core.crevice, core.instances, core.export, core.strips, core.lod,
         core.modeling, core.id_materials, core.curve,
         core.unbevel, core.rotation, core.collection_colors, core.text_decal,
+        core.view_normals,
         properties, operators, ui,
     ):
         importlib.reload(_module)
