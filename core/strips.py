@@ -10,6 +10,7 @@ from mathutils.kdtree import KDTree
 
 from . import crevice
 from .export import build_export_mesh
+from .inner_faces import delete_inner_faces
 from .utils import (
     add_modifier, collection_suffix, deselect_all_mesh_elements, finalize_lod_shading,
     main_bevels_hidden, make_active, set_mesh_select_mode, set_mode,
@@ -284,7 +285,7 @@ def _apply_triangulate(obj):
 
 
 def create_lod1_with_strips(collection, eps=1e-2, crease_offset=0.15, bevel_reduction=2,
-                            auto_uv=True, pivot_at_cursor=True):
+                            auto_uv=True, pivot_at_cursor=True, delete_inner=False):
     """Build ``<collection>_LOD1`` with inner faces removed and replaced by decal strips."""
     # Instance empties and curves can't enter mesh edit mode: use the first real mesh.
     first = next((o for o in collection.objects if o.type == 'MESH'), None)
@@ -301,6 +302,8 @@ def create_lod1_with_strips(collection, eps=1e-2, crease_offset=0.15, bevel_redu
         set_mode('OBJECT')
 
     with main_bevels_hidden(collection), collection_suffix(collection, "_LOD1"):
+        # Inner faces are needed to find where the strips go: they are only cleaned up
+        # at the end (see below), never before detection.
         lod1 = build_export_mesh(collection, triangulate=False, bevel_reduction=bevel_reduction,
                                  auto_uv=auto_uv, pivot_at_cursor=pivot_at_cursor)
         _apply_triangulate(lod1)
@@ -352,6 +355,11 @@ def create_lod1_with_strips(collection, eps=1e-2, crease_offset=0.15, bevel_redu
         bpy.ops.mesh.select_all(action='SELECT')
         bpy.ops.mesh.remove_doubles()
         set_mode('OBJECT')
+
+        # Hidden faces the strip detection left (e.g. thin channels next to bevels), on
+        # the LOD body only: the strips are joined afterwards and never tested.
+        if delete_inner:
+            delete_inner_faces(lod1)
 
         if strips is not None:
             strips.select_set(True)

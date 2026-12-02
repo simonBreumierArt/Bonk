@@ -10,6 +10,17 @@ ROTATION_MODES = [
 ]
 
 
+def _retarget_smart_decimate(settings, context):
+    from .core import smart_decimate  # local import: core must not depend on this module
+    if context.mode != 'OBJECT':
+        return
+    depsgraph = context.evaluated_depsgraph_get()
+    for obj in context.selected_objects:
+        if smart_decimate.has_smart_decimate(obj):
+            smart_decimate.retarget(obj, depsgraph, settings.decimate_target,
+                                    settings.decimate_ratio, settings.decimate_tris)
+
+
 def _resize_selected_strips(settings, context):
     from .core import crevice  # local import: core must not depend on this module
     crevice.resize_selected_strips(context, settings.crevice_thickness)
@@ -20,6 +31,12 @@ class BONK_PG_settings(bpy.types.PropertyGroup):
         name="Auto UV",
         description="Cube unwrap non-ID materials at 10.24 px/cm (needs Texel Density Checker)",
         default=True,
+    )
+    delete_inner_faces: BoolProperty(
+        name="Delete Inner Faces",
+        description=("When building LODs, delete faces completely inside the geometry "
+                     "(e.g. the touching cut faces left by a boolean slash)"),
+        default=False,
     )
     pivot_at_cursor: BoolProperty(
         name="Pivot at Cursor",
@@ -52,6 +69,25 @@ class BONK_PG_settings(bpy.types.PropertyGroup):
         min=0.001, max=1.0,
         default=0.02,
         precision=3,
+    )
+    decimate_target: EnumProperty(
+        name="Target",
+        items=[('RATIO', "Ratio", "Keep a share of the faces"),
+               ('TRIS', "Triangles", "Aim at a number of triangles")],
+        default='RATIO',
+        update=_retarget_smart_decimate,
+    )
+    decimate_ratio: FloatProperty(
+        name="Ratio", description="Share of faces Smart Decimate keeps. Changing it also "
+        "updates the selected objects' Smart Decimate",
+        min=0.001, max=1.0, default=0.1, subtype='FACTOR',
+        update=_retarget_smart_decimate,
+    )
+    decimate_tris: IntProperty(
+        name="Triangles", description="Triangles Smart Decimate aims at. Changing it also "
+        "updates the selected objects' Smart Decimate",
+        min=4, default=10000,
+        update=_retarget_smart_decimate,
     )
     rotation_mode: EnumProperty(
         name="Method",

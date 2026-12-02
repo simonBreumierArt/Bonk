@@ -43,7 +43,8 @@ class VIEW3D_PT_bonk_export(BonkPanel, bpy.types.Panel):
 
         row = layout.row(align=True)
         row.prop(settings, "auto_uv", toggle=True)
-        row.prop(settings, "pivot_at_cursor", text="Pivot at Cursor", toggle=True)
+        row.prop(settings, "delete_inner_faces", text="Delete Inner Faces", toggle=True)
+        layout.prop(settings, "pivot_at_cursor", text="Pivot at Cursor", toggle=True)
 
 
 class VIEW3D_PT_bonk_bevels(BonkPanel, bpy.types.Panel):
@@ -66,6 +67,11 @@ class VIEW3D_PT_bonk_crevices(BonkPanel, bpy.types.Panel):
 
     def draw(self, context):
         layout = self.layout
+        col = layout.column(align=True)
+        row = col.row(align=True)
+        row.operator("mesh.make_crevice", text="Make Crevice")
+        row.operator("mesh.auto_crevice_uv", text="Auto UV Crevice")
+        col.operator("mesh.strip_intersection", text="Strip Intersection", icon='MOD_BOOLEAN')
         layout.prop(context.scene.bonk, "crevice_thickness", text="Thickness")
         strips = [o for o in context.selected_objects if crevice.is_strip(o)]
         if strips:
@@ -73,11 +79,7 @@ class VIEW3D_PT_bonk_crevices(BonkPanel, bpy.types.Panel):
             current = active if crevice.is_strip(active) else strips[0]
             layout.label(text=f"Resizes {len(strips)} selected strip(s), now "
                               f"{current[crevice.THICKNESS_KEY]:.3f}", icon='INFO')
-        col = layout.column(align=True)
-        row = col.row(align=True)
-        row.operator("mesh.make_crevice", text="Make Crevice")
-        row.operator("mesh.auto_crevice_uv", text="Auto UV Crevice")
-        col.operator("mesh.strip_intersection", text="Strip Intersection", icon='MOD_BOOLEAN')
+
         layout.operator("mesh.add_text_decal", text="Text Decal", icon='FONT_DATA')
 
 
@@ -92,12 +94,28 @@ class VIEW3D_PT_bonk_topology(BonkPanel, bpy.types.Panel):
         layout.operator("mesh.cylinder_resolution", text="Change Cylinder Resolution",
                         icon='MESH_CYLINDER')
         layout.operator("mesh.reconstruct_spline", text="Reconstruct Spline", icon='CURVE_BEZCURVE')
+        layout.operator("object.simplify_tube", text="Simplify Tube", icon='MOD_SIMPLIFY')
         layout.operator("mesh.flip_normals_to_view", text="Flip Normals to View", icon='NORMALS_FACE')
+        settings = context.scene.bonk
+        col = layout.column(align=True)
+        col.row(align=True).prop(settings, "decimate_target", expand=True)
+        col.prop(settings, "decimate_ratio" if settings.decimate_target == 'RATIO' else "decimate_tris")
+        col.operator("object.smart_decimate", text="Smart Decimate", icon='MOD_DECIM')
+
+
+class VIEW3D_PT_bonk_uvs(BonkPanel, bpy.types.Panel):
+    bl_label = "UVs"
+    bl_order = 4
+    bl_options = {'DEFAULT_CLOSED'}
+    header_icon = 'UV'
+
+    def draw(self, context):
+        self.layout.operator("object.auto_seams", text="Auto Seams", icon='UV_EDGESEL')
 
 
 class VIEW3D_PT_bonk_scene(BonkPanel, bpy.types.Panel):
     bl_label = "Scene & Objects"
-    bl_order = 4
+    bl_order = 5
     bl_options = {'DEFAULT_CLOSED'}
     header_icon = 'OBJECT_DATA'
 
@@ -118,7 +136,7 @@ class VIEW3D_PT_bonk_scene(BonkPanel, bpy.types.Panel):
 
 class VIEW3D_PT_bonk_baking(BonkPanel, bpy.types.Panel):
     bl_label = "Baking / ID"
-    bl_order = 5
+    bl_order = 6
     bl_options = {'DEFAULT_CLOSED'}
     header_icon = 'COLOR'
 
@@ -142,6 +160,7 @@ classes = (
     VIEW3D_PT_bonk_bevels,
     VIEW3D_PT_bonk_crevices,
     VIEW3D_PT_bonk_topology,
+    VIEW3D_PT_bonk_uvs,
     VIEW3D_PT_bonk_scene,
     VIEW3D_PT_bonk_baking,
 )

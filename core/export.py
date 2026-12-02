@@ -5,7 +5,7 @@ from contextlib import contextmanager
 
 import bpy
 
-from . import instances, uv
+from . import inner_faces, instances, uv
 from .utils import (
     BonkError, add_modifier, is_collection_instance, iter_objects_deep,
     set_mesh_select_mode, set_mode,
@@ -159,8 +159,12 @@ def _move_to_export_collection(obj):
             col.objects.unlink(obj)
 
 
-def build_export_mesh(collection, triangulate, bevel_reduction=1, auto_uv=True, pivot_at_cursor=True):
+def build_export_mesh(collection, triangulate, bevel_reduction=1, auto_uv=True, pivot_at_cursor=True,
+                      delete_inner=False):
     """Merge ``collection`` into one mesh named after it, moved to the Export collection.
+
+    With ``delete_inner``, faces completely inside the merged geometry are removed
+    (e.g. the touching cut faces a boolean slash leaves).
 
     The result is left as the active, selected object and returned.
     """
@@ -169,6 +173,9 @@ def build_export_mesh(collection, triangulate, bevel_reduction=1, auto_uv=True, 
 
     with realized_instances(collection, bevel_reduction):
         obj = _merge_collection(collection, bevel_reduction)
+
+    if delete_inner:
+        inner_faces.delete_inner_faces(obj)
 
     # Only faces with regular (non-ID) materials get re-unwrapped.
     regular_slots = _resolve_id_materials(obj)

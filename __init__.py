@@ -11,10 +11,11 @@ if "bpy" in locals():
     # Script reload (F3 > Reload Scripts): reload submodules, dependencies first.
     import importlib
     for _module in (
-        core.utils, core.uv, core.crevice, core.instances, core.export, core.strips, core.lod,
+        core.utils, core.uv, core.crevice, core.instances, core.inner_faces, core.export, core.strips, core.lod,
         core.modeling, core.id_materials, core.curve,
         core.unbevel, core.rotation, core.collection_colors, core.text_decal,
-        core.view_normals,
+        core.view_normals, core.smart_decimate, core.tube_simplify,
+        core.auto_seams,
         properties, operators, ui,
     ):
         importlib.reload(_module)

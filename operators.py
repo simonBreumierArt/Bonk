@@ -10,8 +10,8 @@ from bpy.props import (
 from mathutils import Matrix
 
 from .core import (
-    collection_colors, crevice, curve, id_materials, instances, lod, modeling, rotation, text_decal,
-    unbevel, view_normals,
+    auto_seams, collection_colors, crevice, curve, id_materials, instances, lod, modeling, rotation, smart_decimate,
+    text_decal, tube_simplify, unbevel, view_normals,
 )
 from .core.utils import BonkError, is_collection_instance
 from .properties import ROTATION_MODES
@@ -86,6 +86,7 @@ class LodOperator(CollectionOperator):
             use_strips=settings.use_strips,
             auto_uv=settings.auto_uv,
             pivot_at_cursor=settings.pivot_at_cursor,
+            delete_inner=settings.delete_inner_faces,
         )
 
 
@@ -97,7 +98,8 @@ class MESH_OT_hide_export(CollectionOperator, bpy.types.Operator):
     def run(self, context):
         settings = _settings(context)
         lod.make_lod0(context.collection, auto_uv=settings.auto_uv,
-                      pivot_at_cursor=settings.pivot_at_cursor)
+                      pivot_at_cursor=settings.pivot_at_cursor,
+                      delete_inner=settings.delete_inner_faces)
 
 
 class MESH_OT_make_quicklod(LodOperator, bpy.types.Operator):
@@ -405,6 +407,165 @@ def _has_selected_faces(obj):
     return any(f.select for f in bmesh.from_edit_mesh(obj.data).faces)
 
 
+class OBJECT_OT_smart_decimate(BonkOperator, bpy.types.Operator):
+    bl_idname = "object.smart_decimate"
+    bl_label = "Smart Decimate"
+    bl_description = ("Decimate that spends the polygons on the forms: flat areas (sculpted "
+                      "grain ignored) are simplified first, curved areas keep their detail. "
+                      "Adds live Decimate modifiers you can tune or apply")
+
+    target: EnumProperty(
+        name="Target",
+        items=[('RATIO', "Ratio", "Keep a share of the faces"),
+               ('TRIS', "Triangle Count", "Aim at a number of triangles in the result")],
+        default='RATIO',
+    )
+    ratio: FloatProperty(
+        name="Ratio", description="Share of faces to keep overall",
+        min=0.001, max=1.0, default=0.1, subtype='FACTOR',
+    )
+    target_tris: IntProperty(
+        name="Triangles", description="Number of triangles wanted in the result",
+        min=4, default=10000,
+    )
+    flat_keep: FloatProperty(
+        name="Flat Areas Keep", description="Share of faces kept on flat areas before the "
+        "overall decimation (lower gives more polygons to curved areas)",
+        min=0.001, max=1.0, default=0.1, subtype='FACTOR',
+    )
+    detail: IntProperty(
+        name="Detail Scale", description="Rings of smoothing before measuring curvature: "
+        "higher ignores bigger surface details (grain, chips) when finding flat areas",
+        min=0, max=50, default=3,
+    )
+    threshold: FloatProperty(
+        name="Flat Threshold", description="Curvature (0-1) below which an area counts as flat. "
+        "See it in Weight Paint, group 'Bonk Flat Areas' (red = flat)",
+        min=0.0, max=1.0, default=0.3, subtype='FACTOR',
+    )
+
+    @classmethod
+    def poll(cls, context):
+        return context.mode == 'OBJECT' and _has_active_mesh(context)
+
+    def invoke(self, context, event):
+        settings = _settings(context)  # target as set up in the side panel
+        self.target = settings.decimate_target
+        self.ratio = settings.decimate_ratio
+        self.target_tris = settings.decimate_tris
+        return self.execute(context)
+
+    def draw(self, context):
+        layout = self.layout
+        layout.use_property_split = True
+        layout.use_property_decorate = False
+        layout.row().prop(self, "target", expand=True)
+        layout.prop(self, "ratio" if self.target == 'RATIO' else "target_tris")
+        layout.separator()
+        layout.prop(self, "flat_keep")
+        layout.prop(self, "detail")
+        layout.prop(self, "threshold")
+
+    def run(self, context):
+        obj = context.active_object
+        depsgraph = context.evaluated_depsgraph_get()
+        if self.target == 'TRIS':
+            flat_share, tris = smart_decimate.smart_decimate_to_count(
+                obj, depsgraph, self.target_tris, self.flat_keep, self.detail, self.threshold)
+        else:
+            flat_share = smart_decimate.smart_decimate(obj, self.ratio, self.flat_keep, self.detail,
+                                                       self.threshold)
+            tris = smart_decimate.result_triangles(obj, depsgraph)
+        return f"{flat_share:.0%} of the mesh is flat; result: {tris} triangles"
+
+
+class OBJECT_OT_simplify_tube(BonkOperator, bpy.types.Operator):
+    bl_idname = "object.simplify_tube"
+    bl_label = "Simplify Tube"
+    bl_description = ("Remove the cross-section loops of tubes where they barely bend. "
+                      "Curves are converted to meshes first")
+
+    angle: FloatProperty(
+        name="Angle", description="Keep a loop each time the tube has turned this much; "
+        "loops on straighter parts are removed",
+        min=math.radians(0.1), max=math.radians(90.0), default=math.radians(10.0), subtype='ANGLE',
+    )
+
+    @classmethod
+    def poll(cls, context):
+        return context.mode == 'OBJECT' and any(o.type in {'MESH', 'CURVE'} for o in context.selected_objects)
+
+    def run(self, context):
+        targets = [o for o in context.selected_objects if o.type in {'MESH', 'CURVE'}]
+        curves = [o for o in targets if o.type == 'CURVE']
+        if curves:
+            active = context.view_layer.objects.active
+            for o in context.selected_objects:
+                o.select_set(o in curves)
+            context.view_layer.objects.active = curves[0]
+            bpy.ops.object.convert(target='MESH')
+            for o in targets:
+                o.select_set(True)
+            context.view_layer.objects.active = active
+
+        removed = done = skipped = 0
+        for obj in targets:
+            r, d, s = tube_simplify.simplify_tube(obj, math.degrees(self.angle))
+            removed, done, skipped = removed + r, done + d, skipped + s
+        if done == 0:
+            raise BonkError("No tube found (expected a mesh made of rings of quads)")
+        if skipped:
+            self.report({'WARNING'}, f"{skipped} part(s) are not clean tubes and were left as they are")
+        return f"Removed {removed} loop(s) from {done} tube(s)"
+
+
+class OBJECT_OT_auto_seams(BonkOperator, bpy.types.Operator):
+    bl_idname = "object.auto_seams"
+    bl_label = "Auto Seams"
+    bl_description = ("Find seams for few, low-stretch islands (made for decimated, noisy meshes), "
+                      "then unwrap and pack the active UV map. Replaces existing seams")
+
+    detail: IntProperty(
+        name="Detail Scale", description="Smoothing applied before deciding (ignores surface "
+        "grain smaller than about this many edges)",
+        min=0, max=50, default=5,
+    )
+    chart_angle: FloatProperty(
+        name="Chart Angle", description="How much a starting chart may bend before it is cut",
+        min=math.radians(10.0), max=math.radians(120.0), default=math.radians(60.0), subtype='ANGLE',
+    )
+    max_stretch: FloatProperty(
+        name="Max Stretch", description="Charts are merged while their stretch stays below this "
+        "(0 = none). Higher: fewer islands, more distortion",
+        min=0.01, max=0.5, default=0.08, subtype='FACTOR',
+    )
+    min_faces: IntProperty(
+        name="Min Island Faces", description="Smaller starting charts are absorbed by a neighbour",
+        min=1, max=10000, default=12,
+    )
+    margin: FloatProperty(
+        name="Margin", description="Space between islands when packing",
+        min=0.0, max=0.1, default=0.005, precision=4,
+    )
+
+    @classmethod
+    def poll(cls, context):
+        return context.mode in {'OBJECT', 'EDIT_MESH'} and _has_active_mesh(context)
+
+    def run(self, context):
+        obj = context.active_object
+        was_edit = obj.mode == 'EDIT'
+        if was_edit:
+            bpy.ops.object.mode_set(mode='OBJECT')
+        try:
+            result = auto_seams.auto_seams(obj, self.detail, self.chart_angle, self.max_stretch,
+                                           self.min_faces, self.margin)
+        finally:
+            if was_edit:
+                bpy.ops.object.mode_set(mode='EDIT')
+        return f"{result['islands']} island(s), stretch {result['stretch']:.3f}"
+
+
 class MESH_OT_reconstruct_spline(BonkOperator, bpy.types.Operator):
     bl_idname = "mesh.reconstruct_spline"
     bl_label = "Reconstruct Spline"
@@ -603,6 +764,9 @@ classes = (
     MESH_OT_add_text_decal,
     MESH_OT_cylinder_resolution,
     MESH_OT_flip_normals_to_view,
+    OBJECT_OT_smart_decimate,
+    OBJECT_OT_simplify_tube,
+    OBJECT_OT_auto_seams,
     MESH_OT_reconstruct_spline,
     MESH_OT_bake_collection_instance,
     MESH_OT_remove_bevels,
