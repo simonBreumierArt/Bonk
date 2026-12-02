@@ -286,10 +286,11 @@ def strip_intersection(active, other, width):
     return strip
 
 
-def multi_auto_crevice_uv(use_id=True):
+def multi_auto_crevice_uv(use_id=True, lift=0.01):
     """Split the active mesh into loose parts, crevice-UV each one, then join them back.
 
-    Returns the joined object (also left active and selected).
+    ``lift`` is the Displace strength raising the strips off the surface (they move by
+    half of it). Returns the joined object (also left active and selected).
     """
     set_mode('EDIT')
     bpy.ops.mesh.select_all(action='SELECT')
@@ -300,7 +301,7 @@ def multi_auto_crevice_uv(use_id=True):
     for part in parts:
         make_active(part, deselect_others=True)
         auto_crevice_uv(part, use_id)
-        add_modifier(part, 'DISPLACE', strength=0.01)
+        add_modifier(part, 'DISPLACE', strength=lift)
         bpy.ops.object.shade_auto_smooth()
 
     bpy.ops.object.select_all(action='DESELECT')

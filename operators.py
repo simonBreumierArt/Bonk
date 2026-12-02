@@ -62,9 +62,9 @@ class LodOperator(CollectionOperator):
         name="Strip Width", description="Width of the generated strips",
         min=0.001, max=1.0, default=0.02,
     )
-    precision: FloatProperty(
-        name="Precision", description="Distance tolerance for inner face detection",
-        min=1e-8, max=1.0, default=1e-2,
+    precision: FloatProperty(  # no longer used by strip generation; kept for old scripts
+        name="Precision", description="Unused (strip generation no longer needs a tolerance)",
+        min=1e-8, max=1.0, default=1e-2, options={'HIDDEN'},
     )
     bevel_reduction: IntProperty(
         name="Bevel Reduction", description="Divide the resolution of all non-main bevels",
