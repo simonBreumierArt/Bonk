@@ -7,7 +7,7 @@
       "id": "bonk",
       "name": "Bonk",
       "tagline": "Bonk",
-      "version": "1.0.8",
+      "version": "1.0.9",
       "type": "add-on",
       "maintainer": "Simon Breumier",
       "license": [
@@ -15,8 +15,8 @@
       ],
       "blender_version_min": "4.2.0",
       "archive_url": "./Bonk.zip",
-      "archive_size": 52833,
-      "archive_hash": "sha256:c198293732ce6ef7055f030cd13d6ef51cc74974ef6f0ae76e93d3254507d373"
+      "archive_size": 55951,
+      "archive_hash": "sha256:73b0f4cffc878b8ff5efb6be3846785a294c680fa76d0f5ede334bffc2756589"
     }
   ]
 }
