@@ -13,7 +13,7 @@ if "bpy" in locals():
     for _module in (
         core.utils, core.uv, core.crevice, core.instances, core.export, core.strips, core.lod,
         core.modeling, core.id_materials, core.curve,
-        core.unbevel, core.rotation, core.collection_colors,
+        core.unbevel, core.rotation, core.collection_colors, core.text_decal,
         properties, operators, ui,
     ):
         importlib.reload(_module)

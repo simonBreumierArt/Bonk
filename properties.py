@@ -10,6 +10,11 @@ ROTATION_MODES = [
 ]
 
 
+def _resize_selected_strips(settings, context):
+    from .core import crevice  # local import: core must not depend on this module
+    crevice.resize_selected_strips(context, settings.crevice_thickness)
+
+
 class BONK_PG_settings(bpy.types.PropertyGroup):
     auto_uv: BoolProperty(
         name="Auto UV",
@@ -33,11 +38,13 @@ class BONK_PG_settings(bpy.types.PropertyGroup):
         default=2,
     )
     crevice_thickness: FloatProperty(
-        name="Crevice Thickness",
-        description="Inset width used by Make Crevice",
+        name="Thickness",
+        description=("Thickness of new crevices and intersection strips. "
+                     "Changing it also resizes the selected strips"),
         min=0.001, max=1.0,
         default=0.04,
         precision=3,
+        update=_resize_selected_strips,
     )
     strip_thickness: FloatProperty(
         name="Strip Thickness",

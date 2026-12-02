@@ -2,6 +2,8 @@
 
 import bpy
 
+from .core import crevice
+
 
 class BonkPanel:
     bl_space_type = 'VIEW_3D'
@@ -58,18 +60,25 @@ class VIEW3D_PT_bonk_bevels(BonkPanel, bpy.types.Panel):
 
 
 class VIEW3D_PT_bonk_crevices(BonkPanel, bpy.types.Panel):
-    bl_label = "Crevices & Strips"
+    bl_label = "Decals"
     bl_order = 2
     header_icon = 'UV'
 
     def draw(self, context):
         layout = self.layout
         layout.prop(context.scene.bonk, "crevice_thickness", text="Thickness")
+        strips = [o for o in context.selected_objects if crevice.is_strip(o)]
+        if strips:
+            active = context.active_object
+            current = active if crevice.is_strip(active) else strips[0]
+            layout.label(text=f"Resizes {len(strips)} selected strip(s), now "
+                              f"{current[crevice.THICKNESS_KEY]:.3f}", icon='INFO')
         col = layout.column(align=True)
         row = col.row(align=True)
         row.operator("mesh.make_crevice", text="Make Crevice")
         row.operator("mesh.auto_crevice_uv", text="Auto UV Crevice")
         col.operator("mesh.strip_intersection", text="Strip Intersection", icon='MOD_BOOLEAN')
+        layout.operator("mesh.add_text_decal", text="Text Decal", icon='FONT_DATA')
 
 
 class VIEW3D_PT_bonk_topology(BonkPanel, bpy.types.Panel):
@@ -80,9 +89,8 @@ class VIEW3D_PT_bonk_topology(BonkPanel, bpy.types.Panel):
 
     def draw(self, context):
         layout = self.layout
-        row = layout.row(align=True)
-        row.operator("mesh.reduce_cylinder", text="Reduce Cyl.", icon='REMOVE')
-        row.operator("mesh.increase_cylinder", text="Increase Cyl.", icon='ADD')
+        layout.operator("mesh.cylinder_resolution", text="Change Cylinder Resolution",
+                        icon='MESH_CYLINDER')
         layout.operator("mesh.reconstruct_spline", text="Reconstruct Spline", icon='CURVE_BEZCURVE')
 
 

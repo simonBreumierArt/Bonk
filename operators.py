@@ -4,10 +4,11 @@ import math
 
 import bmesh
 import bpy
-from bpy.props import BoolProperty, EnumProperty, FloatProperty, IntProperty
+from bpy.props import BoolProperty, EnumProperty, FloatProperty, IntProperty, StringProperty
 
 from .core import (
-    collection_colors, crevice, curve, id_materials, instances, lod, modeling, rotation, unbevel,
+    collection_colors, crevice, curve, id_materials, instances, lod, modeling, rotation, text_decal,
+    unbevel,
 )
 from .core.utils import BonkError, is_collection_instance
 from .properties import ROTATION_MODES
@@ -191,9 +192,9 @@ class MESH_OT_make_crevice(BonkOperator, bpy.types.Operator):
     bl_label = "Make Crevice"
     bl_description = "Inset the faces and UV the inset ring to the POM crevice"
 
-    width: FloatProperty(
-        name="Width", description="Crevice width",
-        min=0.001, max=1.0, default=0.01,
+    thickness: FloatProperty(
+        name="Thickness", description="Crevice thickness (from the panel)",
+        min=0.001, max=1.0, default=0.04, precision=3, subtype='DISTANCE',
     )
 
     @classmethod
@@ -201,11 +202,11 @@ class MESH_OT_make_crevice(BonkOperator, bpy.types.Operator):
         return _has_active_mesh(context)
 
     def invoke(self, context, event):
-        self.width = _settings(context).crevice_thickness
+        self.thickness = _settings(context).crevice_thickness
         return self.execute(context)
 
     def run(self, context):
-        crevice.make_crevice(self.width)
+        crevice.make_crevice(self.thickness)
 
 
 class MESH_OT_strip_intersection(BonkOperator, bpy.types.Operator):
@@ -214,9 +215,9 @@ class MESH_OT_strip_intersection(BonkOperator, bpy.types.Operator):
     bl_description = ("Add a crevice strip where the other selected mesh intersects the active "
                       "one, following the active surface, UVed like Make Crevice")
 
-    width: FloatProperty(
-        name="Width", description="Strip width",
-        min=0.0001, max=1.0, default=0.04, precision=4, subtype='DISTANCE',
+    thickness: FloatProperty(
+        name="Thickness", description="Strip thickness (from the panel)",
+        min=0.001, max=1.0, default=0.04, precision=3, subtype='DISTANCE',
     )
 
     @classmethod
@@ -227,52 +228,112 @@ class MESH_OT_strip_intersection(BonkOperator, bpy.types.Operator):
                 and active is not None and active in meshes)
 
     def invoke(self, context, event):
-        self.width = _settings(context).crevice_thickness
+        self.thickness = _settings(context).crevice_thickness
         return self.execute(context)
 
     def run(self, context):
         active = context.active_object
         other = next(o for o in context.selected_objects if o.type == 'MESH' and o != active)
-        crevice.strip_intersection(active, other, self.width)
+        crevice.strip_intersection(active, other, self.thickness)
+
+
+class MESH_OT_add_text_decal(BonkOperator, bpy.types.Operator):
+    bl_idname = "mesh.add_text_decal"
+    bl_label = "Add Text Decal"
+    bl_description = ("Create the typed text at the 3D cursor as quads UV-mapped on the "
+                      "StateSecret letter atlas (material StateSecret_id)")
+
+    text: StringProperty(name="Text", description="A-Z, 0-9, ( ) ; ? and spaces", default="BONK")
+    height: FloatProperty(
+        name="Height", description="Capital letter height",
+        min=0.0001, max=100.0, default=0.1, precision=3, subtype='DISTANCE',
+    )
+    spacing: FloatProperty(
+        name="Spacing", description="Gap between letters, relative to the height",
+        min=0.0, max=2.0, default=0.15, subtype='FACTOR',
+    )
+    align: EnumProperty(
+        name="Align", description="Where the 3D cursor sits along the text",
+        items=[('LEFT', "Left", ""), ('CENTER', "Center", ""), ('RIGHT', "Right", "")],
+        default='LEFT',
+    )
+
+    @classmethod
+    def poll(cls, context):
+        return context.mode == 'OBJECT'
+
+    def invoke(self, context, event):
+        return context.window_manager.invoke_props_dialog(self, width=320)
+
+    def draw(self, context):
+        layout = self.layout
+        layout.use_property_split = True
+        layout.use_property_decorate = False
+        layout.prop(self, "text")
+        layout.prop(self, "height")
+        layout.prop(self, "spacing")
+        layout.row().prop(self, "align", expand=True)
+
+    def run(self, context):
+        if not self.text.strip():
+            raise BonkError("Type some text")
+        obj = text_decal.add_text_decal(context, self.text, self.height, self.spacing, self.align)
+        missing = text_decal.unsupported_characters(self.text)
+        if missing:
+            self.report({'WARNING'}, f"Not in the atlas, skipped: {' '.join(missing)}")
+        return f"Created {obj.name}"
 
 
 class MESH_OT_auto_crevice_uv(BonkOperator, bpy.types.Operator):
     bl_idname = "mesh.auto_crevice_uv"
     bl_label = "Auto UV Crevice"
-    bl_description = "UV each loose part of the active mesh to the POM crevice"
+    bl_description = ("UV each loose part of the active mesh to the POM crevice. The result "
+                      "can then be resized with the panel's Thickness")
 
     @classmethod
     def poll(cls, context):
         return _has_active_mesh(context)
 
     def run(self, context):
-        crevice.multi_auto_crevice_uv()
+        crevice.auto_uv_strip()
 
 
-class MESH_OT_reduce_cylinder(BonkOperator, bpy.types.Operator):
-    bl_idname = "mesh.reduce_cylinder"
-    bl_label = "Reduce Cylinder"
-    bl_description = "Halve the loop resolution of the selected cylinder ring"
+class MESH_OT_cylinder_resolution(BonkOperator, bpy.types.Operator):
+    bl_idname = "mesh.cylinder_resolution"
+    bl_label = "Change Cylinder Resolution"
+    bl_description = ("Change the loop resolution of the selected cylinder ring. A positive "
+                      "Factor multiplies the loops, a negative one keeps 1 loop out of that many")
+
+    factor: IntProperty(
+        name="Factor",
+        description="+2 doubles the loops, +3 triples them; -2 halves them, -3 keeps a third",
+        min=-16, max=16, default=2,
+    )
+    round_shape: BoolProperty(
+        name="Round",
+        description=("When adding loops, place them on the curve of the cylinder so it gets "
+                     "smoother. Off: new loops stay on the existing flat faces"),
+        default=True,
+    )
 
     @classmethod
     def poll(cls, context):
         return context.mode == 'EDIT_MESH'
 
-    def run(self, context):
-        modeling.reduce_cylinder()
-
-
-class MESH_OT_increase_cylinder(BonkOperator, bpy.types.Operator):
-    bl_idname = "mesh.increase_cylinder"
-    bl_label = "Increase Cylinder"
-    bl_description = "Double the loop resolution of the selected cylinder ring"
-
-    @classmethod
-    def poll(cls, context):
-        return context.mode == 'EDIT_MESH'
+    def draw(self, context):
+        layout = self.layout
+        layout.prop(self, "factor")
+        row = layout.row()
+        row.active = self.factor >= 2  # only used when adding loops
+        row.prop(self, "round_shape")
 
     def run(self, context):
-        modeling.increase_cylinder()
+        if self.factor >= 2:
+            modeling.increase_cylinder(self.factor, self.round_shape)
+        elif self.factor <= -2:
+            modeling.reduce_cylinder(-self.factor)
+        else:
+            return "Factor between -1 and 1: nothing changed"
 
 
 class MESH_OT_reconstruct_spline(BonkOperator, bpy.types.Operator):
@@ -470,8 +531,8 @@ classes = (
     MESH_OT_make_crevice,
     MESH_OT_auto_crevice_uv,
     MESH_OT_strip_intersection,
-    MESH_OT_reduce_cylinder,
-    MESH_OT_increase_cylinder,
+    MESH_OT_add_text_decal,
+    MESH_OT_cylinder_resolution,
     MESH_OT_reconstruct_spline,
     MESH_OT_bake_collection_instance,
     MESH_OT_remove_bevels,

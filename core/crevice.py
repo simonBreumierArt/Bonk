@@ -11,14 +11,133 @@ CREVICE_V_BOTTOM = 0.979
 CREVICE_MATERIAL = "POM_Decals_01"
 
 
+STRIP_KEY = "bonk_strip"  # object property: how the strip grows, 'CENTER' or 'OUTER'
+THICKNESS_KEY = "bonk_strip_thickness"  # object property: current thickness
+ANCHOR_ATTR = "bonk_strip_anchor"  # vertex attribute: 1 on the fixed border of 'OUTER' strips
+
+
 def make_crevice(width):
-    """Inset all faces of the active mesh, keep only the inset ring and UV it as crevices."""
+    """Inset all faces of the active mesh, keep only the inset ring and UV it as crevices.
+
+    The result is a live strip: the outer border stays put when its thickness changes.
+    """
+    obj = bpy.context.active_object
     bpy.ops.object.editmode_toggle()
+    border = {v.co.to_tuple(6) for v in bmesh.from_edit_mesh(obj.data).verts}
     bpy.ops.mesh.select_all(action='SELECT')
     bpy.ops.mesh.inset(thickness=width, depth=0)
     bpy.ops.mesh.delete(type='FACE')
     bpy.ops.mesh.select_all(action='INVERT')
-    return multi_auto_crevice_uv()
+
+    # Vertices that existed before the inset form the border that stays fixed.
+    bm = bmesh.from_edit_mesh(obj.data)
+    layer = bm.verts.layers.int.get(ANCHOR_ATTR) or bm.verts.layers.int.new(ANCHOR_ATTR)
+    for v in bm.verts:
+        v[layer] = 1 if v.co.to_tuple(6) in border else 0
+    bmesh.update_edit_mesh(obj.data)
+
+    strip = multi_auto_crevice_uv()
+    mark_strip(strip, 'OUTER', width)
+    return strip
+
+
+def auto_uv_strip():
+    """Crevice-UV the active mesh and make it a live strip (grows from its centre)."""
+    strip = multi_auto_crevice_uv()
+    if strip.get(STRIP_KEY) not in ('CENTER', 'OUTER'):
+        mark_strip(strip, 'CENTER', measure_thickness(strip))
+    return strip
+
+
+# ---------------------------------------------------------------------------
+# Live thickness
+# ---------------------------------------------------------------------------
+
+def mark_strip(obj, mode, thickness):
+    obj[STRIP_KEY] = mode
+    obj[THICKNESS_KEY] = float(thickness)
+
+
+def is_strip(obj):
+    return obj is not None and obj.type == 'MESH' and obj.get(STRIP_KEY) in ('CENTER', 'OUTER')
+
+
+def _vertex_rows(mesh):
+    """Which crevice UV row (top or bottom) each vertex is on: the two strip sides."""
+    uv_layer = mesh.uv_layers.active
+    if uv_layer is None:
+        return {}
+    middle = (CREVICE_V_TOP + CREVICE_V_BOTTOM) / 2.0
+    return {loop.vertex_index: data.uv.y > middle for loop, data in zip(mesh.loops, uv_layer.data)}
+
+
+def _cross_partners(mesh, mode):
+    """For every vertex that moves, the vertices across the strip it is measured from."""
+    partners = {}
+    if mode == 'OUTER':
+        attr = mesh.attributes.get(ANCHOR_ATTR)
+        if attr is None:
+            return partners
+        fixed = [d.value for d in attr.data]
+        for e in mesh.edges:
+            a, b = e.vertices
+            if fixed[a] != fixed[b]:
+                inner, outer = (a, b) if fixed[b] else (b, a)
+                partners.setdefault(inner, []).append(outer)
+    else:
+        rows = _vertex_rows(mesh)
+        for e in mesh.edges:
+            a, b = e.vertices
+            if a in rows and b in rows and rows[a] != rows[b]:
+                partners.setdefault(a, []).append(b)
+                partners.setdefault(b, []).append(a)
+    return partners
+
+
+def measure_thickness(obj):
+    """Average length of the edges crossing the strip."""
+    mesh = obj.data
+    lengths = [(mesh.vertices[i].co - mesh.vertices[j].co).length
+               for i, js in _cross_partners(mesh, 'CENTER').items() for j in js]
+    return sum(lengths) / len(lengths) if lengths else 0.0
+
+
+def set_strip_thickness(obj, thickness):
+    """Resize a live strip by moving its vertices along the edges that cross it.
+
+    'CENTER' strips grow on both sides of their centre line, 'OUTER' strips only on
+    the inner side. Returns False when ``obj`` cannot be resized (not a strip, in Edit
+    Mode, linked data, or no thickness recorded).
+    """
+    old = obj.get(THICKNESS_KEY) or 0.0
+    if not is_strip(obj) or old <= 0.0 or thickness <= 0.0 or obj.mode == 'EDIT':
+        return False
+    if obj.library is not None or obj.data.library is not None:
+        return False
+    ratio = thickness / old
+    if abs(ratio - 1.0) < 1e-9:
+        return True
+
+    mesh = obj.data
+    mode = obj[STRIP_KEY]
+    co = [v.co.copy() for v in mesh.vertices]
+    for i, js in _cross_partners(mesh, mode).items():
+        c = co[i]
+        if mode == 'OUTER':
+            anchor = sum((co[j] for j in js), c * 0.0) / len(js)
+            mesh.vertices[i].co = anchor + (c - anchor) * ratio
+        else:
+            # Each partner gives the same rule around the middle of their edge.
+            mesh.vertices[i].co = sum(((c + co[j]) * 0.5 + (c - co[j]) * (0.5 * ratio) for j in js),
+                                      c * 0.0) / len(js)
+    mesh.update()
+    obj[THICKNESS_KEY] = float(thickness)
+    return True
+
+
+def resize_selected_strips(context, thickness):
+    """Apply ``thickness`` to every selected live strip. Returns how many changed."""
+    return sum(set_strip_thickness(o, thickness) for o in context.selected_objects if is_strip(o))
 
 
 def _add_world_geometry(bm, obj, depsgraph, side_layer, side):
@@ -133,6 +252,7 @@ def strip_intersection(active, other, width):
             mesh.attributes.remove(mesh.attributes[name])
     strip = multi_auto_crevice_uv(use_id=True)
     strip.name = active.name + "_Strip"
+    mark_strip(strip, 'CENTER', width)
     return strip
 
 
