@@ -30,13 +30,19 @@ def _mesh_from_instance(src):
     mesh = bpy.data.meshes.new_from_object(src)
     # The mesh only carries data materials: apply what the slots really show
     # (object-linked materials). Extra entries (e.g. from Boolean cutters) are kept.
+    # ``src`` is evaluated, so are its slot materials: always store the original
+    # datablock, an evaluated copy in real data is a dangling pointer (crash).
     for index, slot in enumerate(src.material_slots):
         if slot.material is None:
             continue
+        material = slot.material.original
         if index < len(mesh.materials):
-            mesh.materials[index] = slot.material
+            mesh.materials[index] = material
         else:
-            mesh.materials.append(slot.material)
+            mesh.materials.append(material)
+    for index, material in enumerate(mesh.materials):
+        if material is not None and material.is_evaluated:
+            mesh.materials[index] = material.original
     return mesh
 
 
