@@ -105,11 +105,13 @@ class MESH_OT_hide_export(CollectionOperator, bpy.types.Operator):
 class MESH_OT_make_quicklod(LodOperator, bpy.types.Operator):
     bl_idname = "mesh.make_quicklod"
     bl_label = "Make LODs"
-    bl_description = "Build LOD0, LOD1 and decimated LOD2+ from the active collection"
+    bl_description = ("Build LOD0, LOD1, then LODs that each drop what is too small to be seen "
+                      "at half the previous screen size")
 
     def run(self, context):
-        lod.make_lods(context.collection, _settings(context).lod_count,
-                      **self._common_kwargs(context))
+        settings = _settings(context)
+        return lod.make_lods(context.collection, settings.lod_count,
+                             pixel_error=settings.lod_pixel_error, **self._common_kwargs(context))
 
 
 class MESH_OT_make_lodone(LodOperator, bpy.types.Operator):

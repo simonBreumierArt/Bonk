@@ -2,10 +2,11 @@
 
 import bpy
 
+from . import distance_lod
 from .export import build_export_mesh
 from .strips import create_lod1_with_strips
 from .utils import (
-    add_modifier_op, collection_suffix, finalize_lod_shading, main_bevels_hidden, make_active,
+    collection_suffix, finalize_lod_shading, main_bevels_hidden, make_active,
 )
 
 MIN_LODS = 2
@@ -34,16 +35,12 @@ def make_lod1(collection, crease_offset, eps, bevel_reduction, use_strips=True,
     return lod1
 
 
-def _decimate_ratios(lod_count):
-    """Same spacing as ``numpy.linspace(1/n, 1 - 1/n, n)``, converted to Decimate ratios."""
-    start, stop = 1.0 / lod_count, 1.0 - 1.0 / lod_count
-    step = (stop - start) / (lod_count - 1)
-    return [1.0 - (start + i * step) for i in range(lod_count)]
-
-
 def make_lods(collection, lod_count, crease_offset, eps, bevel_reduction, use_strips=True,
-              auto_uv=True, pivot_at_cursor=True, delete_inner=False):
-    """LOD0, LOD1, then LOD2..N as decimated copies of LOD1."""
+              auto_uv=True, pivot_at_cursor=True, delete_inner=False, pixel_error=1.0):
+    """LOD0, LOD1, then up to ``lod_count - 1`` distance-driven LODs (see ``distance_lod``).
+
+    Returns a one-line summary of the LODs built, with the screen size of each.
+    """
     base_name = collection.name
     make_lod0(collection, auto_uv=auto_uv, pivot_at_cursor=pivot_at_cursor, delete_inner=delete_inner)
     bpy.ops.object.select_all(action='DESELECT')
@@ -52,12 +49,16 @@ def make_lods(collection, lod_count, crease_offset, eps, bevel_reduction, use_st
                      auto_uv=auto_uv, pivot_at_cursor=pivot_at_cursor, delete_inner=delete_inner)
 
     lod_count = max(MIN_LODS, min(lod_count, MAX_LODS))
-    ratios = _decimate_ratios(lod_count)
-    for level in range(2, lod_count):
-        make_active(lod1, deselect_others=True)
-        bpy.ops.object.duplicate()
-        lod = bpy.context.active_object
-        lod.name = f"{base_name}_LOD{level}"
-        decimate = add_modifier_op(lod, 'DECIMATE')
-        decimate.ratio = ratios[level]
-        bpy.ops.object.modifier_move_to_index(modifier=decimate.name, index=0)
+    chain = distance_lod.build_chain(lod1, base_name, lod_count - 1, pixel_error)
+
+    lod1.data.calc_loop_triangles()
+    previous = len(lod1.data.loop_triangles)
+    lines = [f"LOD1: {previous:,} tris"]
+    for level, obj, tris, size in chain:
+        lines.append(distance_lod.describe(level, tris, size, previous))
+        previous = tris
+    if len(chain) < lod_count - 2:
+        lines.append(f"stopped at LOD{len(chain) + 1}: further LODs would save under "
+                     f"{100 * distance_lod.MIN_GAIN:.0f}%")
+    make_active(chain[-1][1] if chain else lod1, deselect_others=True)
+    return " | ".join(lines)

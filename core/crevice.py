@@ -364,6 +364,98 @@ def _remap_strip_uvs(obj):
             uv[0] /= div
 
 
+def lay_out_bevel_strips(mesh, lift, material_name=CREVICE_MATERIAL):
+    """Crevice UVs for a mesh of bevelled seams, in one pass (no operators, no add-ons).
+
+    The faces are what a one-segment bevel of seam edges leaves: chains of quads
+    crossing the seam, joined by their rungs, with junction faces where seams meet.
+    Each chain is walked once: U runs along it (world length, compressed to 0..1 if
+    longer than 1, as :func:`auto_crevice_uv` does), the two sides get the top and
+    bottom V of the crevice row. Junction faces get the middle of the row. The strips
+    are then moved ``lift / 2`` along their normals (same as the Displace modifier of
+    :func:`multi_auto_crevice_uv`) and smooth-shaded by angle.
+    """
+    bm = bmesh.new()
+    bm.from_mesh(mesh)
+    try:
+        uv = bm.loops.layers.uv.verify()
+        quads = {}  # face -> (side edge A, side edge B)
+        for f in bm.faces:
+            if len(f.edges) != 4:
+                continue
+            e = f.edges
+            pairs = [(e[0], e[2]), (e[1], e[3])]
+            open_pairs = [p for p in pairs if p[0].is_boundary and p[1].is_boundary]
+            if len(open_pairs) == 2:  # lone quad: the long sides
+                open_pairs = [max(pairs, key=lambda p: p[0].calc_length() + p[1].calc_length())]
+            if len(open_pairs) == 1:
+                quads[f] = open_pairs[0]
+
+        def rungs(f):
+            sides = quads[f]
+            return [e for e in f.edges if e not in sides]
+
+        def next_quad(f, rung):
+            return next((g for g in rung.link_faces if g is not f and g in quads and rung in rungs(g)), None)
+
+        middle = 0.5 * (CREVICE_V_TOP + CREVICE_V_BOTTOM)
+        done = set()
+        for start in quads:
+            if start in done:
+                continue
+            # Walk back to a chain end (or around a ring) before laying out.
+            f, rung = start, rungs(start)[0]
+            seen = {f}
+            while True:
+                g = next_quad(f, rung)
+                if g is None or g in seen:
+                    break
+                rung = next(r for r in rungs(g) if r is not rung)
+                f = g
+                seen.add(f)
+            # ``f`` is a chain end; enter it through ``rung`` (its free end).
+            chain, labels, u = [], {}, 0.0
+            while f is not None and f not in done:
+                done.add(f)
+                side_a, side_b = quads[f]
+                if labels and not any(labels.get(v) == 'A' for v in side_a.verts):
+                    side_a, side_b = side_b, side_a
+                for v in side_a.verts:
+                    labels[v] = 'A'
+                for v in side_b.verts:
+                    labels[v] = 'B'
+                exit_rung = next(r for r in rungs(f) if r is not rung)
+                length = 0.5 * (side_a.calc_length() + side_b.calc_length())
+                chain.append((f, set(rung.verts), u, u + length))
+                u += length
+                f, rung = next_quad(f, exit_rung), exit_rung
+            scale = 1.0 / max(1.0, u)
+            for face, entry, u0, u1 in chain:
+                for loop in face.loops:
+                    loop[uv].uv = ((u0 if loop.vert in entry else u1) * scale,
+                                   CREVICE_V_TOP if labels[loop.vert] == 'A' else CREVICE_V_BOTTOM)
+        for f in bm.faces:
+            if f not in quads:
+                for loop in f.loops:
+                    loop[uv].uv = (0.5, middle)
+
+        bm.normal_update()
+        offset = 0.5 * lift
+        for v in bm.verts:
+            v.co += v.normal * offset
+        for f in bm.faces:
+            f.smooth = True
+            f.material_index = 0
+        bm.to_mesh(mesh)
+    finally:
+        bm.free()
+
+    mesh.materials.clear()
+    mesh.materials.append(bpy.data.materials.get(material_name) or bpy.data.materials.new(material_name))
+    mesh.set_sharp_from_angle(angle=0.523599)
+    return mesh
+
+
 def _assign_crevice_material(obj, mat_name):
     material = bpy.data.materials.get(mat_name) or bpy.data.materials.new(mat_name)
     if not obj.material_slots:

@@ -1,0 +1,468 @@
+"""Distance-driven LODs: each LOD removes only what is too small to be seen.
+
+LOD ``k`` (k >= 1) is meant to be shown once the object covers at most
+``0.5 ** k`` of the screen height (LOD1 at 50%, LOD2 at 25%, ...). At that size one
+pixel of a ``REFERENCE_HEIGHT`` screen is ``size / (screen_size * REFERENCE_HEIGHT)``
+world units, which times the pixel tolerance gives the error budget of the LOD.
+
+Every LOD from 2 on is built from LOD1 (strips included) and measured against it,
+so deliberate LOD1 changes (crevices replaced by strips) cost nothing, and errors
+never pile up along the chain:
+
+1. Loose parts smaller than ``SMALL_PART`` budgets are deleted whole; decal islands
+   (strips, text, POM decals: recognised by material) when thinner than
+   ``THIN_DECAL`` budgets. Decimate would only turn them into blobs.
+2. The rest is decimated, wide decals included. Strips are left out of it and copied
+   back untouched, so their UV rows survive. (No feature protection: on a cut
+   hard-surface mesh nearly every vertex is on a sharp edge, material border or
+   UV seam; the measurement below is what keeps the shape.)
+3. The lowest triangle count whose deviation from LOD1 stays within the budget is
+   found by bisection. Deviation is measured both ways on surface samples, and the
+   shading is checked too: a sample whose surface normal turned more than
+   ``NORMAL_LIMIT`` (or flipped) counts against the result.
+4. Normals are rebuilt: sharp edges re-marked by angle (decimation leaves stale
+   sharp flags on merged edges) and a Weighted Normal modifier, so large faces drive
+   the shading instead of the thin triangles decimation leaves behind.
+
+A LOD that saves less than ``MIN_GAIN`` of the triangles of the previous one is not
+worth a switch: the chain stops there.
+"""
+
+import math
+
+import bmesh
+import bpy
+import numpy as np
+from mathutils import Vector
+from mathutils.bvhtree import BVHTree
+
+REFERENCE_HEIGHT = 1080  # screen height (px) the pixel tolerance refers to
+REPORT_FOV = math.radians(60.0)  # vertical FOV used for the distance hints only
+DECAL_MATERIAL_PREFIXES = ("POM_Decals", "StateSecret")
+
+SMALL_PART = 2.0  # loose parts below this many budgets (bounding diagonal) are deleted
+THIN_DECAL = 2.0  # decal islands thinner than this many budgets are deleted
+SHARP_ANGLE = math.radians(30.0)
+STRIP_ASPECT = 0.15  # decal islands narrower than this share of their length are strips
+
+SAMPLES = 20000
+NORMAL_LIMIT = math.radians(30.0)
+NORMAL_SHARE = 0.02  # share of visible samples allowed beyond NORMAL_LIMIT at LOD2 (x4 per level)
+MAX_NORMAL_SHARE = 0.35
+FLIP_SHARE = 0.002  # share of visible samples allowed flipped at LOD2 (x4 per level)
+MAX_FLIP_SHARE = 0.03
+SEARCH_STEPS = 7
+MIN_RATIO = 0.002
+MIN_GAIN = 0.15
+
+DEBUG = False
+
+SCREEN_SIZE_KEY = "bonk_lod_screen_size"
+ERROR_KEY = "bonk_lod_error"
+
+
+def screen_size(level):
+    return 0.5 ** level
+
+
+def error_budget(level, object_size, pixel_error):
+    return pixel_error * object_size / (screen_size(level) * REFERENCE_HEIGHT)
+
+
+def switch_distance(level, object_size, fov=REPORT_FOV):
+    """Distance at which the object covers ``screen_size(level)`` of the screen height."""
+    return object_size / (screen_size(level) * 2.0 * math.tan(fov * 0.5))
+
+
+# ---------------------------------------------------------------------------
+# Mesh data
+# ---------------------------------------------------------------------------
+
+def _arrays(mesh):
+    """Vertex positions, triangles (vertex indices) and triangle material indices."""
+    mesh.calc_loop_triangles()
+    co = np.empty(len(mesh.vertices) * 3, dtype=np.float64)
+    mesh.vertices.foreach_get("co", co)
+    tris = np.empty(len(mesh.loop_triangles) * 3, dtype=np.int64)
+    mesh.loop_triangles.foreach_get("vertices", tris)
+    mat = np.empty(len(mesh.loop_triangles), dtype=np.int64)
+    mesh.loop_triangles.foreach_get("material_index", mat)
+    return co.reshape(-1, 3), tris.reshape(-1, 3), mat
+
+
+def _decal_slots(obj):
+    return {i for i, slot in enumerate(obj.material_slots)
+            if slot.material is not None and slot.material.name.startswith(DECAL_MATERIAL_PREFIXES)}
+
+
+def _islands(edges, count):
+    """Connected-component label of every vertex (label propagation + pointer jumping)."""
+    labels = np.arange(count)
+    if len(edges) == 0:
+        return labels
+    a, b = edges[:, 0], edges[:, 1]
+    while True:
+        old = labels.copy()
+        la, lb = labels[a], labels[b]
+        low = np.minimum(la, lb)
+        np.minimum.at(labels, la, low)
+        np.minimum.at(labels, lb, low)
+        while True:
+            jumped = labels[labels]
+            if np.array_equal(jumped, labels):
+                break
+            labels = jumped
+        if np.array_equal(labels, old):
+            return labels
+
+
+class _Parts:
+    """Loose parts of a mesh, with what is needed to decide which ones to drop."""
+
+    def __init__(self, mesh, decal_slots):
+        co, tris, mat = _arrays(mesh)
+        edges = np.empty(len(mesh.edges) * 2, dtype=np.int64)
+        mesh.edges.foreach_get("vertices", edges)
+        edges = edges.reshape(-1, 2)
+
+        _, self.vertex_part = np.unique(_islands(edges, len(co)), return_inverse=True)
+        count = self.vertex_part.max() + 1 if len(co) else 0
+
+        lo = np.full((count, 3), np.inf)
+        hi = np.full((count, 3), -np.inf)
+        for axis in range(3):
+            np.minimum.at(lo[:, axis], self.vertex_part, co[:, axis])
+            np.maximum.at(hi[:, axis], self.vertex_part, co[:, axis])
+        self.diagonal = np.linalg.norm(hi - lo, axis=1)
+
+        area = 0.5 * np.linalg.norm(np.cross(co[tris[:, 1]] - co[tris[:, 0]],
+                                             co[tris[:, 2]] - co[tris[:, 0]]), axis=1)
+        tri_part = self.vertex_part[tris[:, 0]]
+        is_decal = np.isin(mat, list(decal_slots)) if decal_slots else np.zeros(len(mat), bool)
+        part_area = np.bincount(tri_part, weights=area, minlength=count)
+        decal_area = np.bincount(tri_part, weights=area * is_decal, minlength=count)
+        self.decal = decal_area > 0.5 * np.maximum(part_area, 1e-30)
+
+        # Width of a strip-like island: area / half its outline. The outline is taken
+        # with coincident vertices welded, so UV splits inside a strip do not count.
+        size = float(np.linalg.norm(co.max(axis=0) - co.min(axis=0))) if len(co) else 0.0
+        _, position = np.unique(np.round(co / max(size * 1e-6, 1e-12)).astype(np.int64),
+                                axis=0, return_inverse=True)
+        position = position.ravel()
+        loop_edges = np.empty(len(mesh.loops), dtype=np.int64)
+        mesh.loops.foreach_get("edge_index", loop_edges)
+        face_count = np.bincount(loop_edges, minlength=len(edges))
+        welded = np.sort(position[edges], axis=1)
+        _, key = np.unique(welded, axis=0, return_inverse=True)
+        key = key.ravel()
+        boundary = (np.bincount(key, weights=face_count)[key] == 1) & (welded[:, 0] != welded[:, 1])
+        first = np.zeros(len(key), dtype=bool)
+        first[np.unique(key, return_index=True)[1]] = True  # count each welded edge once
+        edge_len = np.linalg.norm(co[edges[:, 0]] - co[edges[:, 1]], axis=1)
+        border = np.bincount(self.vertex_part[edges[:, 0]], weights=edge_len * (boundary & first),
+                             minlength=count)
+        self.width = np.where(border > 0, 2.0 * part_area / np.maximum(border, 1e-30), self.diagonal)
+        self.object_size = size
+
+    def removed(self, budget):
+        """Boolean mask of the parts too small to be seen with ``budget``."""
+        small = self.diagonal < SMALL_PART * budget
+        thin = self.decal & (self.width < THIN_DECAL * budget)
+        return small | thin
+
+    @property
+    def strip(self):
+        """Decal islands that are strips (their UVs are rows: never decimated)."""
+        return self.decal & (self.width < STRIP_ASPECT * self.diagonal)
+
+
+def _mesh_of_parts(source, name, vertex_part, parts):
+    """Copy of ``source`` keeping only the loose parts selected by the mask ``parts``."""
+    mesh = source.copy()
+    mesh.name = name
+    drop = ~parts[vertex_part]
+    if drop.any():
+        bm = bmesh.new()
+        bm.from_mesh(mesh)
+        bm.verts.ensure_lookup_table()
+        bmesh.ops.delete(bm, geom=[bm.verts[i] for i in np.nonzero(drop)[0]], context='VERTS')
+        bm.to_mesh(mesh)
+        bm.free()
+    return mesh
+
+
+# ---------------------------------------------------------------------------
+# Measuring
+# ---------------------------------------------------------------------------
+
+def _sample(co, tris, count, rng):
+    """Area-weighted random points on the triangles, with the triangle normals."""
+    a, b, c = co[tris[:, 0]], co[tris[:, 1]], co[tris[:, 2]]
+    cross = np.cross(b - a, c - a)
+    double_area = np.linalg.norm(cross, axis=1)
+    total = double_area.sum()
+    if total <= 0:
+        return np.empty((0, 3)), np.empty((0, 3))
+    pick = rng.choice(len(tris), size=count, p=double_area / total)
+    r1, r2 = rng.random(count), rng.random(count)
+    s = np.sqrt(r1)
+    points = ((1 - s)[:, None] * a[pick] + (s * (1 - r2))[:, None] * b[pick]
+              + (s * r2)[:, None] * c[pick])
+    normals = cross[pick] / np.maximum(double_area[pick], 1e-30)[:, None]
+    return points, normals
+
+
+def _tree(co, tris):
+    return BVHTree.FromPolygons(co.tolist(), tris.tolist(), all_triangles=True)
+
+
+class _Reference:
+    """Surface samples of the reference (LOD1 body, small parts removed) and its BVH.
+
+    The shading test only uses samples that can be seen (inner and contact faces of
+    overlapping pieces move around when decimated, but nobody sees them) and that
+    already pass it on the reference.
+    """
+
+    def __init__(self, co, tris, rng, budget):
+        self.points, self.normals = _sample(co, tris, SAMPLES, rng)
+        self.tree = _tree(co, tris)
+        self.rng = rng
+        visible = _visible(self.points, self.normals, self.tree, budget * 1e-2)
+        self.valid = visible & (_normal_faults(self.points, self.normals, self.tree, budget) == OK)
+
+
+def _tilted(normal, count=8, tilt=math.radians(50.0)):
+    """``normal`` and ``count`` directions tilted ``tilt`` away from it, around it."""
+    helper = Vector((1.0, 0.0, 0.0)) if abs(normal.x) < 0.9 else Vector((0.0, 1.0, 0.0))
+    u = normal.cross(helper).normalized()
+    v = normal.cross(u)
+    out = [normal]
+    for i in range(count):
+        a = 2.0 * math.pi * i / count
+        out.append(normal * math.cos(tilt) + (u * math.cos(a) + v * math.sin(a)) * math.sin(tilt))
+    return out
+
+
+def _visible(points, normals, tree, offset):
+    """Samples from which the sky can be seen along the normal or a tilted direction."""
+    out = np.zeros(len(points), dtype=bool)
+    for i, (p, n) in enumerate(zip(points.tolist(), normals.tolist())):
+        n = Vector(n)
+        origin = Vector(p) + n * offset
+        for d in _tilted(n):
+            if tree.ray_cast(origin, d)[0] is None:
+                out[i] = True
+                break
+    return out
+
+
+def _distances(points, tree):
+    out = np.empty(len(points))
+    for i, p in enumerate(points.tolist()):
+        hit = tree.find_nearest(p)
+        out[i] = hit[3] if hit[0] is not None else np.inf
+    return out
+
+
+OK, TURNED, FLIPPED = 0, 1, 2
+
+
+def _normal_faults(points, normals, tree, budget):
+    """Per sample: ``OK``, ``TURNED`` (beyond ``NORMAL_LIMIT``) or ``FLIPPED``.
+
+    The surface is found by a ray along the sample normal, from one budget outside to
+    one budget inside: the face really seen at that point. A miss (surface moved by
+    more than the budget) is left to the distance test.
+    """
+    limit = math.cos(NORMAL_LIMIT)
+    out = np.zeros(len(points), dtype=np.int8)
+    for i, (p, n) in enumerate(zip(points.tolist(), normals.tolist())):
+        n = Vector(n)
+        hit = tree.ray_cast(Vector(p) + n * budget, -n, 2.0 * budget)
+        if hit[0] is None:
+            continue
+        dot = hit[1].dot(n)
+        if dot < 0.0:
+            out[i] = FLIPPED
+        elif dot < limit:
+            out[i] = TURNED
+    return out
+
+
+def _acceptable(reference, co, tris, budget, normal_share, flip_share):
+    if len(tris) == 0:
+        return False
+    tree = _tree(co, tris)
+    back, _ = _sample(co, tris, SAMPLES, reference.rng)
+    dist = np.concatenate([_distances(reference.points, tree), _distances(back, reference.tree)])
+    p95, p99 = np.percentile(dist, 95), np.percentile(dist, 99)
+    faults = _normal_faults(reference.points[reference.valid], reference.normals[reference.valid], tree, budget)
+    count = max(len(faults), 1)
+    turned, flipped = np.count_nonzero(faults == TURNED) / count, np.count_nonzero(faults == FLIPPED) / count
+    if DEBUG:
+        print(f"  tris {len(tris)}: p95 {p95 / budget:.2f} p99 {p99 / budget:.2f} budgets, "
+              f"turned {turned:.3f} flipped {flipped:.4f}")
+    if p95 > budget or p99 > 2.0 * budget:
+        return False
+    return turned <= normal_share and flipped <= flip_share
+
+
+# ---------------------------------------------------------------------------
+# Building
+# ---------------------------------------------------------------------------
+
+def _evaluated_arrays(obj):
+    depsgraph = bpy.context.evaluated_depsgraph_get()
+    evaluated = obj.evaluated_get(depsgraph)
+    mesh = evaluated.to_mesh()
+    try:
+        return _arrays(mesh)
+    finally:
+        evaluated.to_mesh_clear()
+
+
+def _finalize_normals(obj):
+    """Sharp edges by angle, smooth shading, area-weighted normals, triangulated export."""
+    mesh = obj.data
+    mesh.polygons.foreach_set("use_smooth", [True] * len(mesh.polygons))
+    mesh.set_sharp_from_angle(angle=SHARP_ANGLE)
+    weighted = obj.modifiers.new("WeightedNormal", 'WEIGHTED_NORMAL')
+    weighted.mode = 'FACE_AREA'
+    weighted.keep_sharp = True
+    triangulate = obj.modifiers.new("Triangulate", 'TRIANGULATE')
+    triangulate.keep_custom_normals = True
+
+
+def _join(mesh, other):
+    """Append the geometry of ``other`` to ``mesh`` (same material slots)."""
+    bm = bmesh.new()
+    bm.from_mesh(mesh)
+    bm.from_mesh(other)
+    bm.to_mesh(mesh)
+    bm.free()
+
+
+def _build_level(lod1, name, level, budget, parts, upper_tris, rng):
+    """Create ``name`` as the lightest acceptable LOD; returns (object, triangle count).
+
+    Strips are kept out of the decimation (copied as they are) and of the
+    measurement; everything else, wide decals included, is decimated and measured.
+    """
+    removed = parts.removed(budget)
+    strips = parts.strip & ~removed
+    mesh = _mesh_of_parts(lod1.data, name, parts.vertex_part, ~removed & ~strips)
+    strip_mesh = _mesh_of_parts(lod1.data, name + "_strips", parts.vertex_part, strips) if strips.any() else None
+    obj = bpy.data.objects.new(name, mesh)
+    for col in lod1.users_collection:
+        col.objects.link(obj)
+    obj.matrix_world = lod1.matrix_world.copy()
+
+    co, tris, _mat = _arrays(mesh)
+    kept_tris = len(tris)
+    strip_tris = _triangles_of(strip_mesh)
+    good_ratio, good_tris = 1.0, kept_tris
+    if kept_tris:
+        reference = _Reference(co, tris, rng, budget)
+        decimate = obj.modifiers.new("Decimate", 'DECIMATE')
+
+        # The object covers 4x fewer pixels per level: the same number of wrong
+        # pixels is a 4x bigger share of its surface.
+        normal_share = min(NORMAL_SHARE * 4.0 ** (level - 2), MAX_NORMAL_SHARE)
+        flip_share = min(FLIP_SHARE * 4.0 ** (level - 2), MAX_FLIP_SHARE)
+
+        def accept(ratio):
+            decimate.ratio = ratio
+            c, t, _m = _evaluated_arrays(obj)
+            return _acceptable(reference, c, t, budget, normal_share, flip_share), len(t)
+
+        hi = min(1.0, max(upper_tris - strip_tris, 1) / kept_tris)
+        if hi < 1.0:
+            ok, count = accept(hi)
+            if ok:
+                good_ratio, good_tris = hi, count
+        # Decimate stops at a floor (open borders and small closed parts are kept):
+        # find it first, so the bisection does not waste steps below it.
+        ok, floor = accept(MIN_RATIO)
+        if ok:
+            good_ratio, good_tris = MIN_RATIO, floor
+        lo, top = max(MIN_RATIO, floor / kept_tris), good_ratio
+        for _ in range(0 if ok else SEARCH_STEPS):
+            ratio = math.sqrt(lo * top)
+            ok, count = accept(ratio)
+            if ok:
+                top = ratio
+                if count < good_tris:
+                    good_ratio, good_tris = ratio, count
+            else:
+                lo = ratio
+
+        if good_ratio < 1.0:
+            decimate.ratio = good_ratio
+            depsgraph = bpy.context.evaluated_depsgraph_get()
+            new_mesh = bpy.data.meshes.new_from_object(obj.evaluated_get(depsgraph))
+            obj.modifiers.remove(decimate)
+            old = obj.data
+            obj.data = new_mesh
+            bpy.data.meshes.remove(old)
+            obj.data.name = name
+        else:
+            obj.modifiers.remove(decimate)
+
+    if strip_mesh is not None:
+        _join(obj.data, strip_mesh)
+        bpy.data.meshes.remove(strip_mesh)
+
+    _finalize_normals(obj)
+    obj[SCREEN_SIZE_KEY] = screen_size(level)
+    obj[ERROR_KEY] = budget
+    return obj, good_tris + strip_tris
+
+
+def _triangles_of(mesh):
+    if mesh is None:
+        return 0
+    mesh.calc_loop_triangles()
+    return len(mesh.loop_triangles)
+
+
+def _triangles(obj):
+    obj.data.calc_loop_triangles()
+    return len(obj.data.loop_triangles)
+
+
+def build_chain(lod1, base_name, max_level, pixel_error=1.0):
+    """LOD2..``max_level`` from ``lod1``; returns ``[(level, object, triangles, size)]``.
+
+    Stops early when a LOD would not save at least ``MIN_GAIN`` of the triangles.
+    """
+    decal_slots = _decal_slots(lod1)
+    parts = _Parts(lod1.data, decal_slots)
+    size = parts.object_size
+    if size <= 0:
+        return []
+    rng = np.random.default_rng(0)
+
+    lod1[SCREEN_SIZE_KEY] = screen_size(1)
+    lod1[ERROR_KEY] = error_budget(1, size, pixel_error)
+    previous = _triangles(lod1)
+    result = []
+    for level in range(2, max_level + 1):
+        name = f"{base_name}_LOD{level}"
+        budget = error_budget(level, size, pixel_error)
+        obj, tris = _build_level(lod1, name, level, budget, parts, previous, rng)
+        if tris == 0 or tris > (1.0 - MIN_GAIN) * previous:
+            mesh = obj.data
+            bpy.data.objects.remove(obj)
+            if mesh.users == 0:
+                bpy.data.meshes.remove(mesh)
+            break
+        result.append((level, obj, tris, size))
+        previous = tris
+    return result
+
+
+def describe(level, tris, size, previous_tris=None):
+    gain = f" (-{100 * (1 - tris / previous_tris):.0f}%)" if previous_tris else ""
+    return (f"LOD{level}: {100 * screen_size(level):g}% screen "
+            f"(~{switch_distance(level, size):.0f} m), {tris:,} tris{gain}")

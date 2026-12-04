@@ -15,6 +15,8 @@
 All sizes are relative to the strip width or the object, never absolute.
 """
 
+import math
+
 import bmesh
 import bpy
 from mathutils import Vector
@@ -39,6 +41,12 @@ def _size(bm):
     return max((hi - lo).length, 1e-9)
 
 
+def _size_of(verts):
+    lo = Vector((min(v.co[i] for v in verts) for i in range(3)))
+    hi = Vector((max(v.co[i] for v in verts) for i in range(3)))
+    return max((hi - lo).length, 1e-9)
+
+
 def _split_at_touching_verts(bm, edges, tolerance):
     """Cut open seam edges where another open vertex lies on them (T-junctions)."""
     open_verts = [v for v in bm.verts if v.is_boundary]
@@ -48,26 +56,44 @@ def _split_at_touching_verts(bm, edges, tolerance):
     for i, v in enumerate(open_verts):
         kd.insert(v.co, i)
     kd.balance()
+    # Long edges are searched along a chain of small spheres, not one sphere as big as
+    # the edge (knife cuts leave edges as long as the prop, that would return
+    # everything).
+    step = max(_size_of(open_verts) * 2e-3, tolerance * 10.0)
+    jobs = []  # (edge, a, b, positions along a -> b)
     for e in [e for e in edges if e.is_valid and e.is_boundary]:
         a, b = e.verts
         pa, pb = a.co.copy(), b.co.copy()
-        middle, half = (pa + pb) * 0.5, (pb - pa).length * 0.5
+        length = (pb - pa).length
+        count = max(1, math.ceil(length / step))
+        found = {}
+        for k in range(count):
+            center = pa.lerp(pb, (k + 0.5) / count)
+            for co, i, _ in kd.find_range(center, length / (2 * count) + tolerance):
+                found[i] = co
         on_edge = []
-        for co, i, _ in kd.find_range(middle, half + tolerance):
+        for i, co in found.items():
             v = open_verts[i]
             if v is a or v is b:
                 continue
             closest, t = intersect_point_line(co, pa, pb)
             if 0.0 < t < 1.0 and (co - closest).length <= tolerance:
                 on_edge.append((t, co.copy()))
-        if not on_edge:
-            continue
-        on_edge.sort(key=lambda item: item[0])
-        result = bmesh.ops.bisect_edges(bm, edges=[e], cuts=len(on_edge))
-        new_verts = sorted((g for g in result["geom_split"] if isinstance(g, bmesh.types.BMVert)),
-                           key=lambda v: (v.co - pa).length_squared)
-        for v, (_t, co) in zip(new_verts, on_edge):
-            v.co = co
+        if on_edge:
+            on_edge.sort(key=lambda item: item[0])
+            jobs.append((e, a, b, [co for _t, co in on_edge]))
+
+    # bmesh.utils.edge_split, not the bisect operator: every operator call walks the
+    # whole mesh, which dominates when thousands of edges are cut on a big prop.
+    for e, a, b, positions in jobs:
+        start = a
+        for co in positions:
+            here, there = start.co, b.co
+            fac = (co - here).length / max((there - here).length, 1e-12)
+            _new_edge, vert = bmesh.utils.edge_split(e, start, min(max(fac, 1e-6), 1.0 - 1e-6))
+            vert.co = co
+            e = next(edge for edge in vert.link_edges if edge.other_vert(vert) is b)
+            start = vert
 
 
 def _cut_and_weld(bm):
@@ -189,12 +215,11 @@ def create_lod1_with_strips(collection, eps=1e-2, crease_offset=0.15, bevel_redu
         set_mode('OBJECT')
 
         if strip_mesh is not None:
+            crevice.lay_out_bevel_strips(strip_mesh, lift=LIFT * crease_offset)
             strips = bpy.data.objects.new(strip_mesh.name, strip_mesh)
             for col in lod1.users_collection:
                 col.objects.link(strips)
             strips.matrix_world = lod1.matrix_world.copy()
-            make_active(strips, deselect_others=True)
-            strips = crevice.multi_auto_crevice_uv(use_id=False, lift=LIFT * crease_offset)
             make_active(lod1, deselect_others=True)
             strips.select_set(True)
             bpy.ops.object.join()

@@ -35,6 +35,8 @@ class VIEW3D_PT_bonk_export(BonkPanel, bpy.types.Panel):
         col = layout.column(align=True)
         row = col.row(align=True)
         row.prop(settings, "lod_count", text="LODs")
+        row.prop(settings, "lod_pixel_error", text="Px Error")
+        row = col.row(align=True)
         row.prop(settings, "use_strips", text="Strips", toggle=True)
         row = col.row(align=True)
         row.active = settings.use_strips  # only used by strip generation

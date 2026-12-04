@@ -50,9 +50,18 @@ class BONK_PG_settings(bpy.types.PropertyGroup):
     )
     lod_count: IntProperty(
         name="LOD num",
-        description="Total number of LODs (LOD0 included)",
+        description=("Maximum number of LODs (LOD0 included). LOD n is built for 1/2^n of the "
+                     "screen height; fewer LODs are made when another one would not pay off"),
         min=2, max=9,
-        default=2,
+        default=4,
+    )
+    lod_pixel_error: FloatProperty(
+        name="Pixel Error",
+        description=("Largest visible change allowed when a LOD switches, in pixels of a 1080p "
+                     "screen. Higher gives lighter LODs"),
+        min=0.1, max=10.0,
+        default=1.0,
+        precision=1,
     )
     crevice_thickness: FloatProperty(
         name="Thickness",
