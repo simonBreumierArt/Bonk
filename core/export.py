@@ -1,11 +1,11 @@
 """Build a single merged, export-ready mesh from a collection."""
 
 import math
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 
 import bpy
 
-from . import inner_faces, instances, uv
+from . import instances, slash, uv
 from .utils import (
     BonkError, add_modifier, is_collection_instance, iter_objects_deep,
     set_mesh_select_mode, set_mode,
@@ -163,19 +163,23 @@ def build_export_mesh(collection, triangulate, bevel_reduction=1, auto_uv=True, 
                       delete_inner=False):
     """Merge ``collection`` into one mesh named after it, moved to the Export collection.
 
-    With ``delete_inner``, faces completely inside the merged geometry are removed
-    (e.g. the touching cut faces a boolean slash leaves).
+    With ``delete_inner``, the faces boolean slashes leave in contact are removed and
+    the two sides welded (see ``slash``). No other face is touched: interiors meant to
+    be seen (alpha textures) are kept.
 
     The result is left as the active, selected object and returned.
     """
     if not bpy.data.filepath:
         raise BonkError("Save the .blend file first")
 
-    with realized_instances(collection, bevel_reduction):
-        obj = _merge_collection(collection, bevel_reduction)
+    with ExitStack() as stack:
+        if delete_inner:
+            stack.enter_context(slash.slash_faces_tagged(collection))
+        with realized_instances(collection, bevel_reduction):
+            obj = _merge_collection(collection, bevel_reduction)
 
     if delete_inner:
-        inner_faces.delete_inner_faces(obj)
+        slash.delete_contact_faces(obj)
 
     # Only faces with regular (non-ID) materials get re-unwrapped.
     regular_slots = _resolve_id_materials(obj)

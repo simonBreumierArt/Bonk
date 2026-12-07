@@ -34,8 +34,9 @@ class BONK_PG_settings(bpy.types.PropertyGroup):
     )
     delete_inner_faces: BoolProperty(
         name="Delete Inner Faces",
-        description=("When building LODs, delete faces completely inside the geometry "
-                     "(e.g. the touching cut faces left by a boolean slash)"),
+        description=("When building LODs, delete the touching cut faces left by boolean "
+                     "slashes (a cutter used as Difference on one object and Intersect on "
+                     "another). Other inner faces, e.g. alpha textured cards, are kept"),
         default=False,
     )
     pivot_at_cursor: BoolProperty(
@@ -45,7 +46,8 @@ class BONK_PG_settings(bpy.types.PropertyGroup):
     )
     use_strips: BoolProperty(
         name="Strip gen",
-        description="Generate decal strips on contact edges instead of keeping bevels",
+        description=("Cover the creases of boolean slashes (a cutter used as Difference on one "
+                     "object and Intersect on another) with decal strips"),
         default=True,
     )
     lod_count: IntProperty(
