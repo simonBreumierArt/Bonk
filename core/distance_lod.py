@@ -12,8 +12,10 @@ never pile up along the chain:
 1. Loose parts smaller than ``SMALL_PART`` budgets are deleted whole; decal islands
    (strips, text, POM decals: recognised by material) when thinner than
    ``THIN_DECAL`` budgets. Decimate would only turn them into blobs.
-2. The rest is decimated, wide decals included. Strips are left out of it and copied
-   back untouched, so their UV rows survive. (No feature protection: on a cut
+2. The rest of the body is decimated. Decals (strips included) are left out of it
+   and copied back untouched: collapsing a flat decal costs no shape error but drags
+   its UVs and stretches the texture, which the measurement below cannot see. (No
+   feature protection on the body: on a cut
    hard-surface mesh nearly every vertex is on a sharp edge, material border or
    UV seam; the measurement below is what keeps the shape.)
 3. The lowest triangle count whose deviation from LOD1 stays within the budget is
@@ -43,7 +45,6 @@ DECAL_MATERIAL_PREFIXES = ("POM_Decals", "StateSecret")
 SMALL_PART = 2.0  # loose parts below this many budgets (bounding diagonal) are deleted
 THIN_DECAL = 2.0  # decal islands thinner than this many budgets are deleted
 SHARP_ANGLE = math.radians(30.0)
-STRIP_ASPECT = 0.15  # decal islands narrower than this share of their length are strips
 
 SAMPLES = 20000
 NORMAL_LIMIT = math.radians(30.0)
@@ -169,11 +170,6 @@ class _Parts:
         small = self.diagonal < SMALL_PART * budget
         thin = self.decal & (self.width < THIN_DECAL * budget)
         return small | thin
-
-    @property
-    def strip(self):
-        """Decal islands that are strips (their UVs are rows: never decimated)."""
-        return self.decal & (self.width < STRIP_ASPECT * self.diagonal)
 
 
 def _mesh_of_parts(source, name, vertex_part, parts):
@@ -346,13 +342,13 @@ def _join(mesh, other):
 def _build_level(lod1, name, level, budget, parts, upper_tris, rng):
     """Create ``name`` as the lightest acceptable LOD; returns (object, triangle count).
 
-    Strips are kept out of the decimation (copied as they are) and of the
-    measurement; everything else, wide decals included, is decimated and measured.
+    Decals are kept out of the decimation (copied as they are, or removed whole) and
+    of the measurement; the body is decimated and measured.
     """
     removed = parts.removed(budget)
-    strips = parts.strip & ~removed
-    mesh = _mesh_of_parts(lod1.data, name, parts.vertex_part, ~removed & ~strips)
-    strip_mesh = _mesh_of_parts(lod1.data, name + "_strips", parts.vertex_part, strips) if strips.any() else None
+    decals = parts.decal & ~removed
+    mesh = _mesh_of_parts(lod1.data, name, parts.vertex_part, ~removed & ~decals)
+    decal_mesh = _mesh_of_parts(lod1.data, name + "_decals", parts.vertex_part, decals) if decals.any() else None
     obj = bpy.data.objects.new(name, mesh)
     for col in lod1.users_collection:
         col.objects.link(obj)
@@ -360,7 +356,7 @@ def _build_level(lod1, name, level, budget, parts, upper_tris, rng):
 
     co, tris, _mat = _arrays(mesh)
     kept_tris = len(tris)
-    strip_tris = _triangles_of(strip_mesh)
+    decal_tris = _triangles_of(decal_mesh)
     good_ratio, good_tris = 1.0, kept_tris
     if kept_tris:
         reference = _Reference(co, tris, rng, budget)
@@ -376,7 +372,7 @@ def _build_level(lod1, name, level, budget, parts, upper_tris, rng):
             c, t, _m = _evaluated_arrays(obj)
             return _acceptable(reference, c, t, budget, normal_share, flip_share), len(t)
 
-        hi = min(1.0, max(upper_tris - strip_tris, 1) / kept_tris)
+        hi = min(1.0, max(upper_tris - decal_tris, 1) / kept_tris)
         if hi < 1.0:
             ok, count = accept(hi)
             if ok:
@@ -409,14 +405,14 @@ def _build_level(lod1, name, level, budget, parts, upper_tris, rng):
         else:
             obj.modifiers.remove(decimate)
 
-    if strip_mesh is not None:
-        _join(obj.data, strip_mesh)
-        bpy.data.meshes.remove(strip_mesh)
+    if decal_mesh is not None:
+        _join(obj.data, decal_mesh)
+        bpy.data.meshes.remove(decal_mesh)
 
     _finalize_normals(obj)
     obj[SCREEN_SIZE_KEY] = screen_size(level)
     obj[ERROR_KEY] = budget
-    return obj, good_tris + strip_tris
+    return obj, good_tris + decal_tris
 
 
 def _triangles_of(mesh):

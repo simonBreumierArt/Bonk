@@ -26,7 +26,35 @@ def _resize_selected_strips(settings, context):
     crevice.resize_selected_strips(context, settings.crevice_thickness)
 
 
+def _density_changed(settings, context):
+    from . import density_overlay
+    density_overlay.on_toggle(settings, context)
+
+
 class BONK_PG_settings(bpy.types.PropertyGroup):
+    show_tri_density: BoolProperty(
+        name="Triangle Density",
+        description=("Colour every triangle in the viewport by the screen area it covers: "
+                     "red where triangles are dense (tiny on screen), blue where they are large"),
+        default=False,
+        update=_density_changed,
+    )
+    density_target_px: FloatProperty(
+        name="Target",
+        description=("Pixels per triangle shown in green. Red is 16 times smaller, "
+                     "blue 16 times larger"),
+        min=0.1, max=10000.0, soft_min=1.0, soft_max=1000.0,
+        default=16.0,
+        update=_density_changed,
+    )
+    density_scope: EnumProperty(
+        name="Show On",
+        description="Objects coloured by the triangle density overlay",
+        items=[('SELECTED', "Selected", "Selected mesh objects only"),
+               ('VISIBLE', "Visible", "Every visible mesh object")],
+        default='SELECTED',
+        update=_density_changed,
+    )
     auto_uv: BoolProperty(
         name="Auto UV",
         description="Cube unwrap non-ID materials at 10.24 px/cm (needs Texel Density Checker)",

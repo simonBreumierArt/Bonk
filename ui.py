@@ -104,6 +104,13 @@ class VIEW3D_PT_bonk_topology(BonkPanel, bpy.types.Panel):
         col.prop(settings, "decimate_ratio" if settings.decimate_target == 'RATIO' else "decimate_tris")
         col.operator("object.smart_decimate", text="Smart Decimate", icon='MOD_DECIM')
 
+        col = layout.column(align=True)
+        col.prop(settings, "show_tri_density", text="Triangle Density", toggle=True, icon='SHADING_WIRE')
+        row = col.row(align=True)
+        row.active = settings.show_tri_density
+        row.prop(settings, "density_target_px", text="Target px")
+        row.prop(settings, "density_scope", text="")
+
 
 class VIEW3D_PT_bonk_uvs(BonkPanel, bpy.types.Panel):
     bl_label = "UVs"
