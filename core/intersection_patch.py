@@ -16,10 +16,13 @@ The patch remembers its two meshes, size and resolution (``Object.bonk_patch``):
 changing size or resolution rebuilds it in place.
 """
 
+import math
 from collections import Counter
 
 import bmesh
 import bpy
+from mathutils import Vector
+from mathutils.bvhtree import BVHTree
 
 from .utils import BonkError, make_active
 
@@ -102,12 +105,6 @@ def _build(context, active, other, size, segments):
         bpy.data.meshes.remove(union)
 
     try:
-        # The sources' UVs and vertex groups mean nothing on the patch
-        for layer in list(bm.loops.layers.uv.values()):
-            bm.loops.layers.uv.remove(layer)
-        if bm.verts.layers.deform.active is not None:
-            bm.verts.layers.deform.remove(bm.verts.layers.deform.active)
-
         side = bm.faces.layers.int.get(SIDE_ATTRIBUTE)
         seam = [e for e in bm.edges
                 if len(e.link_faces) == 2 and side is not None
@@ -115,34 +112,130 @@ def _build(context, active, other, size, segments):
         if not seam:
             raise BonkError(f"'{other.name}' does not intersect '{active.name}'")
         material_index = _contact_material(seam, side)
-
-        seam_verts = list({v for e in seam for v in e.verts})
-        # No overlap clamp: Blender clamps the whole bevel at once, so one short edge
-        # would make the entire patch thin.
-        result = bmesh.ops.bevel(bm, geom=seam_verts + seam, offset=size, offset_type='OFFSET',
-                                 segments=segments, profile=0.5, affect='EDGES',
-                                 clamp_overlap=False, loop_slide=True)
-        keep = set(result["faces"])
-        _tag_borders(bm, keep, side)
-        bmesh.ops.delete(bm, geom=[f for f in bm.faces if f not in keep], context='FACES')
-        for f in bm.faces:
-            f.smooth = True
-            f.material_index = 0
-        bm.faces.layers.int.remove(side)
-        _cube_uv(bm)
-    except BaseException:
+        trees = [_side_tree(bm, side, s) for s in (0, 1)]
+        rows = [([_row(v, edges, side, trees, size) for v, edges in chain], closed)
+                for chain, closed in _chains(seam)]
+    finally:
         bm.free()
+
+    patch = bmesh.new()
+    try:
+        for chain_rows, closed in rows:
+            _grid(patch, chain_rows, closed, segments)
+        for f in patch.faces:
+            f.smooth = True
+        _cube_uv(patch)
+    except BaseException:
+        patch.free()
         raise
-    return bm, material_index
+    return patch, material_index
 
 
-def _tag_borders(bm, patch_faces, side):
-    """Put each border vertex of the patch in the vertex group of the surface it lies on."""
+def _chains(seam):
+    """Seam edges as ordered vertex runs: ``[(vertex, its seam edges), ...]``, ``closed``.
+
+    A run stops at a vertex that does not have exactly two seam edges.
+    """
+    seam_set = set(seam)
+    links = {}
+    for e in seam:
+        for v in e.verts:
+            links.setdefault(v, []).append(e)
+    used = set()
+    chains = []
+    starts = [v for v, es in links.items() if len(es) != 2] + list(links)
+    for start in starts:
+        for first in links[start]:
+            if first in used:
+                continue
+            run, v, e = [start], start, first
+            closed = False
+            while True:
+                used.add(e)
+                v = e.other_vert(v)
+                if v is start:
+                    closed = True
+                    break
+                run.append(v)
+                nxt = [x for x in links[v] if x not in used and x in seam_set]
+                if len(links[v]) != 2 or not nxt:
+                    break
+                e = nxt[0]
+            chains.append(([(x, links[x]) for x in run], closed))
+    return [(chain, closed) for chain, closed in chains if len(chain) > 1]
+
+
+def _side_tree(bm, side, value):
+    """BVH of the union faces that come from one mesh."""
+    bm.verts.index_update()
+    faces = [[v.index for v in f.verts] for f in bm.faces if f[side] == value]
+    return BVHTree.FromPolygons([v.co for v in bm.verts], faces) if faces else None
+
+
+def _row(vertex, seam_edges, side, trees, size):
+    """Seam point and where the patch ends on each surface, ``size`` away from it."""
+    ends = []
+    for this in (0, 1):
+        # Away from the seam along this surface = the other surface's normal, flattened
+        # onto this one: no need for the seam direction, which is noisy on tiny edges.
+        directions = []
+        for e in seam_edges:
+            faces = {f[side]: f for f in e.link_faces}
+            if 0 not in faces or 1 not in faces:
+                continue
+            n_this, n_other = faces[this].normal, faces[1 - this].normal
+            d = n_other - n_this * n_other.dot(n_this)
+            if d.length > 1e-6:
+                directions.append(d.normalized())
+        if directions:
+            mean = sum(directions, Vector()).normalized()
+            # Mitre at corners, at most twice the size
+            stretch = 1.0 / max(min(mean.dot(d) for d in directions), 0.5)
+            target = vertex.co + mean * size * stretch
+        else:
+            target = vertex.co.copy()
+        hit = trees[this].find_nearest(target) if trees[this] else None
+        ends.append(hit[0] if hit and hit[0] is not None else target)
+    return vertex.co.copy(), ends[0], ends[1]
+
+
+def _grid(bm, rows, closed, segments):
+    """Quads between consecutive rows, each row a round profile from side 0 to side 1.
+
+    The profile is Blender's round bevel shape: a quarter superellipse in the corner
+    made by the seam point and the two ends, tangent to both surfaces.
+    """
     deform = bm.verts.layers.deform.verify()
-    for v in {v for f in patch_faces for v in f.verts}:
-        sides = Counter(f[side] for f in v.link_faces if f not in patch_faces)
-        if sides:
-            v[deform][sides.most_common(1)[0][0]] = 1.0  # group index == side
+    grid = []
+    for corner, end0, end1 in rows:
+        a, b = end0 - corner, end1 - corner
+        column = []
+        for k in range(segments + 1):
+            t = k / segments * math.pi / 2
+            v = bm.verts.new(corner + a * (1 - math.sin(t)) + b * (1 - math.cos(t)))
+            column.append(v)
+        column[0][deform][0] = 1.0  # vertex group index == side
+        column[-1][deform][1] = 1.0
+        grid.append(column)
+    pairs = list(zip(grid, grid[1:]))
+    if closed:
+        pairs.append((grid[-1], grid[0]))
+    faces, vote = [], 0.0
+    for i, (c0, c1) in enumerate(pairs):
+        corner, end0, end1 = rows[i]
+        outward = (end0 - corner) + (end1 - corner)  # the open air, seen from the seam
+        for k in range(segments):
+            quad = (c0[k], c1[k], c1[k + 1], c0[k + 1])
+            if len(set(quad)) == 4:
+                try:
+                    f = bm.faces.new(quad)
+                except ValueError:
+                    continue  # duplicate face
+                f.normal_update()
+                vote += f.normal.dot(outward) * f.calc_area()
+                faces.append(f)
+    if faces and vote < 0:
+        bmesh.ops.reverse_faces(bm, faces=faces)
 
 
 def _cube_uv(bm):
