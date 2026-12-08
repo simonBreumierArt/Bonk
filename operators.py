@@ -10,10 +10,11 @@ from bpy.props import (
 from mathutils import Matrix
 
 from .core import (
-    auto_seams, collection_colors, crevice, curve, id_materials, instances, lod, modeling, rotation, smart_decimate,
+    auto_seams, collection_colors, crevice, curve, decal_atlas, id_materials, instances, lod, modeling, rotation, smart_decimate,
     text_decal, tube_simplify, unbevel, view_normals,
 )
 from .core.utils import BonkError, is_collection_instance
+from . import lod_preview
 from .properties import ROTATION_MODES
 
 
@@ -110,8 +111,12 @@ class MESH_OT_make_quicklod(LodOperator, bpy.types.Operator):
 
     def run(self, context):
         settings = _settings(context)
-        return lod.make_lods(context.collection, settings.lod_count,
-                             pixel_error=settings.lod_pixel_error, **self._common_kwargs(context))
+        summary, lods, size = lod.make_lods(context.collection, settings.lod_count,
+                                            pixel_error=settings.lod_pixel_error,
+                                            **self._common_kwargs(context))
+        if settings.lod_preview:
+            lod_preview.show(context, lods, size)
+        return summary
 
 
 class MESH_OT_make_lodone(LodOperator, bpy.types.Operator):
@@ -121,6 +126,24 @@ class MESH_OT_make_lodone(LodOperator, bpy.types.Operator):
 
     def run(self, context):
         lod.make_lod1(context.collection, **self._common_kwargs(context))
+
+
+# ---------------------------------------------------------------------------
+# Decals
+# ---------------------------------------------------------------------------
+
+class OBJECT_OT_apply_decals(BonkOperator, bpy.types.Operator):
+    bl_idname = "object.apply_decals"
+    bl_label = "Apply Decals"
+    bl_description = ("For each selected DECALmachine decal: Use Atlas with the atlas named in "
+                      "the decal name, then assign that atlas's _id material (POM_Decals_01_id...)")
+
+    @classmethod
+    def poll(cls, context):
+        return context.mode == 'OBJECT' and bool(context.selected_objects)
+
+    def run(self, context):
+        return decal_atlas.apply_decals(context, list(context.selected_objects))
 
 
 # ---------------------------------------------------------------------------
@@ -755,6 +778,7 @@ classes = (
     MESH_OT_hide_export,
     MESH_OT_make_quicklod,
     MESH_OT_make_lodone,
+    OBJECT_OT_apply_decals,
     MESH_OT_clean_decals,
     MESH_OT_hide_bools,
     MESH_OT_remove_emptymat,

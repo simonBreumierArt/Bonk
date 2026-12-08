@@ -1,15 +1,36 @@
-"""Sidebar panels (View3D > N panel > Bonk), one collapsible panel per workflow."""
+"""Sidebar panel (View3D > N panel > Bonk): one main panel with three tabs
+(Scene & Objects, Modeling, Export), each showing its own collapsible sub-panels."""
 
 import bpy
 
 from .core import crevice
 
 
+class VIEW3D_PT_bonk(bpy.types.Panel):
+    """Main panel: the tab switcher. Tool panels are its sub-panels."""
+    bl_space_type = 'VIEW_3D'
+    bl_region_type = 'UI'
+    bl_category = "Bonk"
+    bl_label = "Bonk"
+    bl_options = {'HIDE_HEADER'}
+
+    def draw(self, context):
+        row = self.layout.row(align=True)
+        row.scale_y = 1.2
+        row.prop(context.scene.bonk, "ui_tab", expand=True)
+
+
 class BonkPanel:
     bl_space_type = 'VIEW_3D'
     bl_region_type = 'UI'
     bl_category = "Bonk"
+    bl_parent_id = "VIEW3D_PT_bonk"
+    tab = 'MODELING'
     header_icon = 'NONE'
+
+    @classmethod
+    def poll(cls, context):
+        return context.scene.bonk.ui_tab == cls.tab
 
     def draw_header(self, context):
         self.layout.label(icon=self.header_icon)
@@ -17,6 +38,7 @@ class BonkPanel:
 
 class VIEW3D_PT_bonk_export(BonkPanel, bpy.types.Panel):
     bl_label = "Export & LODs"
+    tab = 'EXPORT'
     bl_order = 0
     header_icon = 'EXPORT'
 
@@ -29,7 +51,7 @@ class VIEW3D_PT_bonk_export(BonkPanel, bpy.types.Panel):
         row.scale_y = 1.4
         row.operator("mesh.make_quicklod", text="Make LODs", icon='MOD_DECIM')
         row = col.row(align=True)
-        row.operator("mesh.hide_export", text="LOD0")
+        row.operator("mesh.hide_export", text="LOD0t")
         row.operator("mesh.make_lodone", text="LOD1")
 
         col = layout.column(align=True)
@@ -46,12 +68,15 @@ class VIEW3D_PT_bonk_export(BonkPanel, bpy.types.Panel):
         row = layout.row(align=True)
         row.prop(settings, "auto_uv", toggle=True)
         row.prop(settings, "delete_inner_faces", text="Delete Inner Faces", toggle=True)
-        layout.prop(settings, "pivot_at_cursor", text="Pivot at Cursor", toggle=True)
+        row = layout.row(align=True)
+        row.prop(settings, "pivot_at_cursor", text="Pivot at Cursor", toggle=True)
+        row.prop(settings, "lod_preview", text="Preview", toggle=True, icon='WORKSPACE')
 
 
 class VIEW3D_PT_bonk_bevels(BonkPanel, bpy.types.Panel):
     bl_label = "Bevels"
-    bl_order = 1
+    tab = 'MODELING'
+    bl_order = 0
     header_icon = 'MOD_BEVEL'
 
     def draw(self, context):
@@ -64,7 +89,8 @@ class VIEW3D_PT_bonk_bevels(BonkPanel, bpy.types.Panel):
 
 class VIEW3D_PT_bonk_crevices(BonkPanel, bpy.types.Panel):
     bl_label = "Decals"
-    bl_order = 2
+    tab = 'MODELING'
+    bl_order = 1
     header_icon = 'UV'
 
     def draw(self, context):
@@ -83,11 +109,13 @@ class VIEW3D_PT_bonk_crevices(BonkPanel, bpy.types.Panel):
                               f"{current[crevice.THICKNESS_KEY]:.3f}", icon='INFO')
 
         layout.operator("mesh.add_text_decal", text="Text Decal", icon='FONT_DATA')
+        layout.operator("object.apply_decals", text="Apply Decals", icon='TEXTURE')
 
 
 class VIEW3D_PT_bonk_topology(BonkPanel, bpy.types.Panel):
     bl_label = "Topology"
-    bl_order = 3
+    tab = 'MODELING'
+    bl_order = 2
     bl_options = {'DEFAULT_CLOSED'}
     header_icon = 'MESH_CYLINDER'
 
@@ -114,7 +142,8 @@ class VIEW3D_PT_bonk_topology(BonkPanel, bpy.types.Panel):
 
 class VIEW3D_PT_bonk_uvs(BonkPanel, bpy.types.Panel):
     bl_label = "UVs"
-    bl_order = 4
+    tab = 'MODELING'
+    bl_order = 3
     bl_options = {'DEFAULT_CLOSED'}
     header_icon = 'UV'
 
@@ -124,8 +153,8 @@ class VIEW3D_PT_bonk_uvs(BonkPanel, bpy.types.Panel):
 
 class VIEW3D_PT_bonk_scene(BonkPanel, bpy.types.Panel):
     bl_label = "Scene & Objects"
-    bl_order = 5
-    bl_options = {'DEFAULT_CLOSED'}
+    tab = 'SCENE'
+    bl_order = 0
     header_icon = 'OBJECT_DATA'
 
     def draw(self, context):
@@ -145,7 +174,8 @@ class VIEW3D_PT_bonk_scene(BonkPanel, bpy.types.Panel):
 
 class VIEW3D_PT_bonk_baking(BonkPanel, bpy.types.Panel):
     bl_label = "Baking / ID"
-    bl_order = 6
+    tab = 'EXPORT'
+    bl_order = 1
     bl_options = {'DEFAULT_CLOSED'}
     header_icon = 'COLOR'
 
@@ -165,6 +195,7 @@ def _context_menu(self, context):
 _CONTEXT_MENUS = ("VIEW3D_MT_object_context_menu", "VIEW3D_MT_edit_mesh_context_menu")
 
 classes = (
+    VIEW3D_PT_bonk,
     VIEW3D_PT_bonk_export,
     VIEW3D_PT_bonk_bevels,
     VIEW3D_PT_bonk_crevices,

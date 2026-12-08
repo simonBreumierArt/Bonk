@@ -134,6 +134,22 @@ class BONK_PG_settings(bpy.types.PropertyGroup):
         items=ROTATION_MODES,
         default='AUTO',
     )
+    lod_preview: BoolProperty(
+        name="Preview Workspace",
+        description=("After Make LODs, show every LOD side by side in the \"LOD\" workspace, "
+                     "each from its switch distance, with the triangle density overlay"),
+        default=True,
+    )
+    ui_tab: EnumProperty(
+        name="Tab",
+        description="Which group of Bonk tools the sidebar panel shows",
+        items=[
+            ('SCENE', "Scene & Objects", "Scene and object tools", 'OBJECT_DATA', 0),
+            ('MODELING', "Modeling", "Bevels, decals, topology and UVs", 'MOD_BEVEL', 1),
+            ('EXPORT', "Export", "Export, LODs and baking", 'EXPORT', 2),
+        ],
+        default='MODELING',
+    )
     bevel_reduction: IntProperty(
         name="Bevel Reduction",
         description="Divide the segment count of all non-main bevels on LOD1",

@@ -13,6 +13,7 @@ from .utils import (
 
 EXPORT_COLLECTION = "Export"
 ID_SUFFIX = "_id"
+KEEP_UV_ATTRIBUTE = "bonk_keep_uv"  # face tag: comes from an object with an ID material
 TEXEL_DENSITY = "10.24"  # px/cm, at 2K
 
 
@@ -87,7 +88,6 @@ def _merge_collection(collection, bevel_reduction):
             obj.select_set(True)
         if obj.type == 'MESH':
             view_layer.objects.active = obj
-            _clean_uv_layers(obj.data)
 
     bpy.ops.object.duplicate()
     if bevel_reduction > 1:
@@ -97,12 +97,36 @@ def _merge_collection(collection, bevel_reduction):
     bpy.ops.object.convert(target='MESH')
     bpy.ops.object.make_single_user(object=True, obdata=True, material=False,
                                     animation=False, obdata_animation=False)
+    for obj in bpy.context.selected_objects:
+        _clean_uv_layers(obj.data)  # on the copies: the source decals keep their atlas UV layers
+        _tag_keep_uv(obj)
     bpy.ops.object.join()
     bpy.ops.object.transform_apply(location=True, rotation=True, scale=True)
 
     merged = bpy.context.active_object
     merged.name = collection.name
     return merged
+
+
+def _tag_keep_uv(obj):
+    """Tag every face of ``obj`` if it has an ID material (before the join loses that).
+
+    ID materials carry hand-made UVs (trim sheets, atlases) that decimation would
+    drag around: ``distance_lod`` copies the loose parts holding tagged faces as they are.
+    """
+    if obj.type != 'MESH' or not any(ID_SUFFIX in slot.name for slot in obj.material_slots):
+        return
+    mesh = obj.data
+    attribute = mesh.attributes.get(KEEP_UV_ATTRIBUTE) or mesh.attributes.new(
+        KEEP_UV_ATTRIBUTE, 'INT8', 'FACE')
+    attribute.data.foreach_set("value", [1] * len(mesh.polygons))
+
+
+def clear_keep_uv(obj):
+    """Remove the ID face tag from a finished LOD."""
+    attribute = obj.data.attributes.get(KEEP_UV_ATTRIBUTE)
+    if attribute is not None:
+        obj.data.attributes.remove(attribute)
 
 
 def _resolve_id_materials(obj):

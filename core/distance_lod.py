@@ -12,9 +12,10 @@ never pile up along the chain:
 1. Loose parts smaller than ``SMALL_PART`` budgets are deleted whole; decal islands
    (strips, text, POM decals: recognised by material) when thinner than
    ``THIN_DECAL`` budgets. Decimate would only turn them into blobs.
-2. The rest of the body is decimated. Decals (strips included) are left out of it
-   and copied back untouched: collapsing a flat decal costs no shape error but drags
-   its UVs and stretches the texture, which the measurement below cannot see. (No
+2. The rest of the body is decimated. Decals (strips included) and parts that came
+   from an object with an ID material (``export.KEEP_UV_ATTRIBUTE``: trim sheet and
+   atlas UVs) are left out of it and copied back untouched: collapsing them drags
+   their UVs and stretches the texture, which the measurement below cannot see. (No
    feature protection on the body: on a cut
    hard-surface mesh nearly every vertex is on a sharp edge, material border or
    UV seam; the measurement below is what keeps the shape.)
@@ -37,6 +38,8 @@ import bpy
 import numpy as np
 from mathutils import Vector
 from mathutils.bvhtree import BVHTree
+
+from .export import KEEP_UV_ATTRIBUTE
 
 REFERENCE_HEIGHT = 1080  # screen height (px) the pixel tolerance refers to
 REPORT_FOV = math.radians(60.0)  # vertical FOV used for the distance hints only
@@ -117,6 +120,18 @@ def _islands(edges, count):
             return labels
 
 
+def _keep_uv_triangles(mesh):
+    """1.0 for every loop triangle tagged ``KEEP_UV_ATTRIBUTE`` (``_arrays`` order), else 0."""
+    attribute = mesh.attributes.get(KEEP_UV_ATTRIBUTE)
+    if attribute is None or attribute.domain != 'FACE' or not len(mesh.loop_triangles):
+        return np.zeros(len(mesh.loop_triangles))
+    faces = np.empty(len(mesh.polygons), dtype=np.int8)
+    attribute.data.foreach_get("value", faces)
+    polygon = np.empty(len(mesh.loop_triangles), dtype=np.int64)
+    mesh.loop_triangles.foreach_get("polygon_index", polygon)
+    return (faces[polygon] != 0).astype(np.float64)
+
+
 class _Parts:
     """Loose parts of a mesh, with what is needed to decide which ones to drop."""
 
@@ -143,6 +158,7 @@ class _Parts:
         part_area = np.bincount(tri_part, weights=area, minlength=count)
         decal_area = np.bincount(tri_part, weights=area * is_decal, minlength=count)
         self.decal = decal_area > 0.5 * np.maximum(part_area, 1e-30)
+        self.keep_uv = np.bincount(tri_part, weights=_keep_uv_triangles(mesh), minlength=count) > 0
 
         # Width of a strip-like island: area / half its outline. The outline is taken
         # with coincident vertices welded, so UV splits inside a strip do not count.
@@ -342,11 +358,11 @@ def _join(mesh, other):
 def _build_level(lod1, name, level, budget, parts, upper_tris, rng):
     """Create ``name`` as the lightest acceptable LOD; returns (object, triangle count).
 
-    Decals are kept out of the decimation (copied as they are, or removed whole) and
-    of the measurement; the body is decimated and measured.
+    Decals and ID-material parts are kept out of the decimation (copied as they are, or
+    removed whole) and of the measurement; the body is decimated and measured.
     """
     removed = parts.removed(budget)
-    decals = parts.decal & ~removed
+    decals = (parts.decal | parts.keep_uv) & ~removed
     mesh = _mesh_of_parts(lod1.data, name, parts.vertex_part, ~removed & ~decals)
     decal_mesh = _mesh_of_parts(lod1.data, name + "_decals", parts.vertex_part, decals) if decals.any() else None
     obj = bpy.data.objects.new(name, mesh)
