@@ -14,13 +14,16 @@ For every selected DECALmachine decal:
 3. The slots Use Atlas filled get the ``*_id`` material named after the decal's
    atlas, taken from the file, else appended from an asset library, else created
    empty.
+
+The LOD operators run it on the decals of the collection before building
+(``apply_collection_decals``), so no decal goes into a LOD unatlased.
 """
 
 import os
 
 import bpy
 
-from .utils import BonkError
+from .utils import BonkError, export_objects
 
 ATLAS_MATERIALS = {
     "POM1": "POM_Decals_01_id",
@@ -34,17 +37,67 @@ ATLAS_MATERIALS = {
 
 
 def apply_decals(context, objects):
-    """Atlas the decals among ``objects``; returns a one-line report."""
+    """Atlas the decals among ``objects`` (the Apply Decals button); returns a report."""
     atlases = _dm_atlases()
     decals = [o for o in objects if o.type == 'MESH' and o.DM.isdecal]
     if not decals:
         raise BonkError("Select DECALmachine decals")
+    result = _apply(context, atlases, decals)
+    report = f"{result.done} decal(s) applied" + result.issues()
+    if not result.done:
+        raise BonkError(report)
+    return report
 
-    groups, unknown = {}, []
+
+def apply_collection_decals(context, collection):
+    """Apply Decals on the visible, local decals a LOD of ``collection`` is built from.
+
+    Those are its own and the ones parented to its objects (``utils.export_objects``).
+
+    Never raises: without DECALmachine, or with no decal, it does nothing. Returns a
+    short report when decals were atlased or could not be, else an empty string.
+    """
+    if not hasattr(bpy.types.Object, "DM"):
+        return ""
+    try:
+        atlases = _dm_atlases()
+    except BonkError:
+        return ""
+    decals = [o for o in export_objects(collection)
+              if o.type == 'MESH' and o.DM.isdecal and o.library is None and o.visible_get()]
+    if not decals:
+        return ""
+    result = _apply(context, atlases, decals)
+    issues = result.issues()
+    if not result.atlased and not issues:
+        return ""
+    return f"decals: {result.atlased} atlased" + issues
+
+
+class _Result:
+    def __init__(self):
+        self.done = 0  # decals given their _id material
+        self.atlased = 0  # of which atlased by this call
+        self.fallback, self.failed, self.unknown = [], [], []
+
+    def issues(self):
+        text = ""
+        if self.fallback:
+            text += f" | not in their trim sheet, atlased like Use Atlas does: {_names(self.fallback)}"
+        if self.failed:
+            text += f" | not found in any enabled atlas: {_names(self.failed)}"
+        if self.unknown:
+            text += f" | no atlas recognised: {_names(self.unknown)}"
+        return text
+
+
+def _apply(context, atlases, decals):
+    result = _Result()
+    groups = {}
     for decal in decals:
         atlas = _atlas_of(decal)
         if atlas is None:
-            unknown.append(decal.name)
+            result.unknown.append(decal.name)
         else:
             groups.setdefault(atlas, []).append(decal)
 
@@ -52,36 +105,27 @@ def apply_decals(context, objects):
     selected = [o for o in view_layer.objects if o.select_get()]
     active = view_layer.objects.active
     user_enabled = [name for name, atlas in atlases.items() if atlas.isenabled]
-    failed, fallback, done = [], [], 0
     try:
         for atlas, group in groups.items():
-            _use_atlas(context, atlases, [atlas], [d for d in group if not d.DM.preatlasmats])
+            fresh = [d for d in group if not d.DM.preatlasmats]
+            _use_atlas(context, atlases, [atlas], fresh)
             missing = [d for d in group if not d.DM.preatlasmats]
             _use_atlas(context, atlases, user_enabled, missing)
-            fallback += [d.name for d in missing if d.DM.preatlasmats]
+            result.fallback += [d.name for d in missing if d.DM.preatlasmats]
+            result.atlased += sum(1 for d in fresh if d.DM.preatlasmats)
             material = get_material(ATLAS_MATERIALS[atlas])
             for decal in group:
                 if not decal.DM.preatlasmats:  # in no enabled atlas
-                    failed.append(decal.name)
+                    result.failed.append(decal.name)
                     continue
                 for premat in decal.DM.preatlasmats:
                     decal.material_slots[premat.material_index].material = material
-                done += 1
+                result.done += 1
     finally:
         for obj in view_layer.objects:
             obj.select_set(obj in selected)
         view_layer.objects.active = active
-
-    report = f"{done} decal(s) applied"
-    if fallback:
-        report += f" | not in their trim sheet, atlased like Use Atlas does: {_names(fallback)}"
-    if failed:
-        report += f" | not found in any enabled atlas: {_names(failed)}"
-    if unknown:
-        report += f" | no atlas recognised: {_names(unknown)}"
-    if not done:
-        raise BonkError(report)
-    return report
+    return result
 
 
 def _names(names, limit=5):

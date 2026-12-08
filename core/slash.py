@@ -25,7 +25,7 @@ from mathutils.bvhtree import BVHTree
 from mathutils.geometry import intersect_point_line
 from mathutils.kdtree import KDTree
 
-from .utils import iter_objects_deep
+from .utils import DECAL_ATTRIBUTE, iter_objects_deep
 
 CUT_ATTRIBUTE = "bonk_cut"
 SEAM_LAYER = "bonk_seam"  # edge layer: welded slash seams
@@ -162,9 +162,7 @@ def contact_faces(bm):
     marked = [f for f in bm.faces if f[layer]]
     if len(marked) < 2:
         return []
-    lo = Vector((min(v.co[i] for v in bm.verts) for i in range(3)))
-    hi = Vector((max(v.co[i] for v in bm.verts) for i in range(3)))
-    tolerance = max((hi - lo).length, 1e-9) * CONTACT_TOLERANCE
+    tolerance = _size_of(_body_verts(bm)) * CONTACT_TOLERANCE
 
     bm.normal_update()
     bm.verts.index_update()
@@ -190,13 +188,25 @@ def contact_faces(bm):
     return contact
 
 
+def _body_verts(bm):
+    """Vertices of ``bm`` not only used by decal faces (``DECAL_ATTRIBUTE``).
+
+    Decals are open, floating geometry: they must not count in the tolerances nor offer
+    open vertices to the welding, or adding a decal would change how the body is welded.
+    """
+    layer = bm.faces.layers.int.get(DECAL_ATTRIBUTE)
+    if layer is None:
+        return list(bm.verts)
+    return [v for v in bm.verts if not v.link_faces or any(not f[layer] for f in v.link_faces)]
+
+
 def _size(bm):
-    lo = Vector((min(v.co[i] for v in bm.verts) for i in range(3)))
-    hi = Vector((max(v.co[i] for v in bm.verts) for i in range(3)))
-    return max((hi - lo).length, 1e-9)
+    return _size_of(_body_verts(bm))
 
 
 def _size_of(verts):
+    if not verts:
+        return 1e-9
     lo = Vector((min(v.co[i] for v in verts) for i in range(3)))
     hi = Vector((max(v.co[i] for v in verts) for i in range(3)))
     return max((hi - lo).length, 1e-9)
@@ -204,7 +214,7 @@ def _size_of(verts):
 
 def _split_at_touching_verts(bm, edges, tolerance):
     """Cut open seam edges where another open vertex lies on them (T-junctions)."""
-    open_verts = [v for v in bm.verts if v.is_boundary]
+    open_verts = [v for v in _body_verts(bm) if v.is_boundary]
     if not open_verts or not edges:
         return
     kd = KDTree(len(open_verts))

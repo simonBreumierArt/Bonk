@@ -58,6 +58,36 @@ def iter_objects_deep(collection):
                 stack.append(obj.instance_collection)
 
 
+DECAL_ATTRIBUTE = "bonk_decal"  # face tag on merged meshes: comes from a DECALmachine decal
+
+
+def is_decal(obj):
+    return hasattr(obj, "DM") and obj.type == 'MESH' and obj.DM.isdecal
+
+
+def child_decals(collection):
+    """Visible DECALmachine decals parented (at any depth) to ``collection`` but not in it.
+
+    DECALmachine parents a decal to the object it is placed on and usually keeps it in a
+    collection of its own: it still belongs to that object's export. Only decals are
+    taken, so other children (boolean cutters...) stay out.
+    """
+    if not hasattr(bpy.types.Object, "DM"):  # DECALmachine not enabled
+        return []
+    members = set(collection.all_objects)
+    found = {}
+    for obj in members:
+        for child in obj.children_recursive:
+            if child not in members and is_decal(child) and child.visible_get():
+                found[child.name] = child
+    return list(found.values())
+
+
+def export_objects(collection):
+    """The objects a LOD of ``collection`` is built from: its own, plus its child decals."""
+    return list(collection.all_objects) + child_decals(collection)
+
+
 def set_main_bevels_visible(collection, visible):
     """Toggle every ``MainBevel*`` modifier in ``collection`` and the collections it instances."""
     for obj in iter_objects_deep(collection):

@@ -51,7 +51,7 @@ class VIEW3D_PT_bonk_export(BonkPanel, bpy.types.Panel):
         row.scale_y = 1.4
         row.operator("mesh.make_quicklod", text="Make LODs", icon='MOD_DECIM')
         row = col.row(align=True)
-        row.operator("mesh.hide_export", text="LOD0t")
+        row.operator("mesh.hide_export", text="LOD0")
         row.operator("mesh.make_lodone", text="LOD1")
 
         col = layout.column(align=True)
@@ -70,6 +70,7 @@ class VIEW3D_PT_bonk_export(BonkPanel, bpy.types.Panel):
         row.prop(settings, "delete_inner_faces", text="Delete Inner Faces", toggle=True)
         row = layout.row(align=True)
         row.prop(settings, "pivot_at_cursor", text="Pivot at Cursor", toggle=True)
+        row.prop(settings, "auto_apply_decals", text="Decals", toggle=True, icon='TEXTURE')
         row.prop(settings, "lod_preview", text="Preview", toggle=True, icon='WORKSPACE')
 
 

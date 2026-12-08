@@ -58,6 +58,17 @@ class CollectionOperator(BonkOperator):
 # Export / LOD
 # ---------------------------------------------------------------------------
 
+def _apply_decals_first(context):
+    """Apply Decals on the collection before a LOD build, if enabled; returns its report."""
+    if not _settings(context).auto_apply_decals:
+        return ""
+    return decal_atlas.apply_collection_decals(context, context.collection)
+
+
+def _join_reports(*reports):
+    return " | ".join(r for r in reports if r) or None
+
+
 class LodOperator(CollectionOperator):
     crease_offset: FloatProperty(
         name="Strip Width", description="Width of the generated strips",
@@ -98,9 +109,11 @@ class MESH_OT_hide_export(CollectionOperator, bpy.types.Operator):
 
     def run(self, context):
         settings = _settings(context)
+        decals = _apply_decals_first(context)
         lod.make_lod0(context.collection, auto_uv=settings.auto_uv,
                       pivot_at_cursor=settings.pivot_at_cursor,
                       delete_inner=settings.delete_inner_faces)
+        return _join_reports(decals)
 
 
 class MESH_OT_make_quicklod(LodOperator, bpy.types.Operator):
@@ -111,12 +124,13 @@ class MESH_OT_make_quicklod(LodOperator, bpy.types.Operator):
 
     def run(self, context):
         settings = _settings(context)
+        decals = _apply_decals_first(context)
         summary, lods, size = lod.make_lods(context.collection, settings.lod_count,
                                             pixel_error=settings.lod_pixel_error,
                                             **self._common_kwargs(context))
         if settings.lod_preview:
             lod_preview.show(context, lods, size)
-        return summary
+        return _join_reports(decals, summary)
 
 
 class MESH_OT_make_lodone(LodOperator, bpy.types.Operator):
@@ -125,7 +139,9 @@ class MESH_OT_make_lodone(LodOperator, bpy.types.Operator):
     bl_description = "Build only LOD1 from the active collection"
 
     def run(self, context):
+        decals = _apply_decals_first(context)
         lod.make_lod1(context.collection, **self._common_kwargs(context))
+        return _join_reports(decals)
 
 
 # ---------------------------------------------------------------------------

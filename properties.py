@@ -134,6 +134,12 @@ class BONK_PG_settings(bpy.types.PropertyGroup):
         items=ROTATION_MODES,
         default='AUTO',
     )
+    auto_apply_decals: BoolProperty(
+        name="Apply Decals",
+        description=("Before building LODs, run Apply Decals on the collection's decals: "
+                     "DECALmachine Use Atlas on the ones not atlased yet, then their _id material"),
+        default=True,
+    )
     lod_preview: BoolProperty(
         name="Preview Workspace",
         description=("After Make LODs, show every LOD side by side in the \"LOD\" workspace, "

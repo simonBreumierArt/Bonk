@@ -7,7 +7,8 @@ import bpy
 
 from . import instances, slash, uv
 from .utils import (
-    BonkError, add_modifier, is_collection_instance, iter_objects_deep,
+    DECAL_ATTRIBUTE, BonkError, add_modifier, export_objects, is_collection_instance, is_decal,
+    iter_objects_deep,
     set_mesh_select_mode, set_mode,
 )
 
@@ -81,15 +82,22 @@ def realized_instances(collection, bevel_reduction=1):
 
 
 def _merge_collection(collection, bevel_reduction):
-    """Duplicate every mesh/curve of ``collection`` and join the copies into one mesh."""
+    """Duplicate every mesh/curve of ``collection`` and join the copies into one mesh.
+
+    Decals parented to its objects from another collection are merged too.
+    """
     view_layer = bpy.context.view_layer
-    for obj in collection.all_objects:
+    for obj in export_objects(collection):
         if obj.type in {'MESH', 'CURVE'}:
             obj.select_set(True)
-        if obj.type == 'MESH':
+        if obj.type == 'MESH' and not is_decal(obj):
+            # Joined into the active object: a body mesh, never a decal, so the LOD
+            # is not a DECALmachine decal and is built in the same space as without it.
             view_layer.objects.active = obj
 
+    before = set(bpy.data.objects)
     bpy.ops.object.duplicate()
+    decal_copies = {o for o in bpy.data.objects if o not in before and is_decal(o)}
     if bevel_reduction > 1:
         for obj in bpy.context.selected_objects:
             reduce_bevels(obj, bevel_reduction)
@@ -100,6 +108,8 @@ def _merge_collection(collection, bevel_reduction):
     for obj in bpy.context.selected_objects:
         _clean_uv_layers(obj.data)  # on the copies: the source decals keep their atlas UV layers
         _tag_keep_uv(obj)
+        if obj in decal_copies:
+            _tag_faces(obj, DECAL_ATTRIBUTE)
     bpy.ops.object.join()
     bpy.ops.object.transform_apply(location=True, rotation=True, scale=True)
 
@@ -122,11 +132,19 @@ def _tag_keep_uv(obj):
     attribute.data.foreach_set("value", [1] * len(mesh.polygons))
 
 
+def _tag_faces(obj, name):
+    """Set the face attribute ``name`` to 1 on every face of mesh ``obj``."""
+    mesh = obj.data
+    attribute = mesh.attributes.get(name) or mesh.attributes.new(name, 'INT', 'FACE')
+    attribute.data.foreach_set("value", [1] * len(mesh.polygons))
+
+
 def clear_keep_uv(obj):
-    """Remove the ID face tag from a finished LOD."""
-    attribute = obj.data.attributes.get(KEEP_UV_ATTRIBUTE)
-    if attribute is not None:
-        obj.data.attributes.remove(attribute)
+    """Remove the build face tags (ID material, decal) from a finished LOD."""
+    for name in (KEEP_UV_ATTRIBUTE, DECAL_ATTRIBUTE):
+        attribute = obj.data.attributes.get(name)
+        if attribute is not None:
+            obj.data.attributes.remove(attribute)
 
 
 def _resolve_id_materials(obj):
