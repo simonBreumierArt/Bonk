@@ -134,6 +134,14 @@ class BONK_PG_settings(bpy.types.PropertyGroup):
         items=ROTATION_MODES,
         default='AUTO',
     )
+    patch_size: FloatProperty(
+        name="Patch Size", description="How far an intersection patch reaches onto each surface",
+        min=0.0001, max=10.0, soft_max=0.5, default=0.02, precision=3, subtype='DISTANCE',
+    )
+    patch_segments: IntProperty(
+        name="Patch Resolution", description="Rows of faces across a rounded intersection patch",
+        min=1, max=32, default=4,
+    )
     auto_apply_decals: BoolProperty(
         name="Apply Decals",
         description=("Before building LODs, run Apply Decals on the collection's decals: "
@@ -164,16 +172,45 @@ class BONK_PG_settings(bpy.types.PropertyGroup):
     )
 
 
-classes = (BONK_PG_settings,)
+def _patch_changed(settings, context):
+    from .core import intersection_patch  # local import: core must not depend on this module
+    intersection_patch.on_settings_changed(settings, context)
+
+
+class BONK_PG_patch(bpy.types.PropertyGroup):
+    """An intersection patch's inputs (``object.bonk_patch``); editing them rebuilds it."""
+    source: PointerProperty(
+        name="Active Mesh", type=bpy.types.Object,
+        description="Mesh the patch takes its material from",
+    )
+    other: PointerProperty(
+        name="Other Mesh", type=bpy.types.Object,
+        description="Second mesh of the intersection",
+    )
+    size: FloatProperty(
+        name="Size", description="How far the patch reaches onto each surface. Rebuilds the patch",
+        min=0.0001, max=10.0, soft_max=0.5, default=0.02, precision=3, subtype='DISTANCE',
+        update=_patch_changed,
+    )
+    segments: IntProperty(
+        name="Resolution", description="Rows of faces across the patch. Rebuilds the patch",
+        min=1, max=32, default=4,
+        update=_patch_changed,
+    )
+
+
+classes = (BONK_PG_settings, BONK_PG_patch)
 
 
 def register():
     for cls in classes:
         bpy.utils.register_class(cls)
     bpy.types.Scene.bonk = PointerProperty(type=BONK_PG_settings)
+    bpy.types.Object.bonk_patch = PointerProperty(type=BONK_PG_patch)
 
 
 def unregister():
+    del bpy.types.Object.bonk_patch
     del bpy.types.Scene.bonk
     for cls in reversed(classes):
         bpy.utils.unregister_class(cls)

@@ -17,7 +17,7 @@ if "bpy" in locals():
         core.modeling, core.id_materials, core.curve,
         core.unbevel, core.rotation, core.collection_colors, core.text_decal,
         core.view_normals, core.smart_decimate, core.tube_simplify,
-        core.auto_seams, core.decal_atlas,
+        core.auto_seams, core.decal_atlas, core.intersection_patch,
         properties, lod_preview, operators, ui, density_overlay,
     ):
         importlib.reload(_module)

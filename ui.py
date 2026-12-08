@@ -87,6 +87,21 @@ class VIEW3D_PT_bonk_bevels(BonkPanel, bpy.types.Panel):
         row.operator("mesh.add_weightbevel", text="Weight Bevel", icon='ADD')
         layout.operator("mesh.remove_bevels", text="Remove Bevels", icon='REMOVE')
 
+        col = layout.column(align=True)
+        col.operator("mesh.intersection_patch", text="Intersection Patch", icon='MOD_BEVEL')
+        row = col.row(align=True)
+        row.prop(context.scene.bonk, "patch_size", text="Size")
+        row.prop(context.scene.bonk, "patch_segments", text="Res")
+
+        obj = context.active_object
+        if obj is not None and obj.type == 'MESH' and obj.bonk_patch.source is not None:
+            box = layout.box()
+            box.label(text=obj.name, icon='MOD_BEVEL')
+            row = box.row(align=True)
+            row.enabled = obj.mode == 'OBJECT'
+            row.prop(obj.bonk_patch, "size", text="Size")
+            row.prop(obj.bonk_patch, "segments", text="Res")
+
 
 class VIEW3D_PT_bonk_crevices(BonkPanel, bpy.types.Panel):
     bl_label = "Decals"

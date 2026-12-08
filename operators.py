@@ -10,7 +10,7 @@ from bpy.props import (
 from mathutils import Matrix
 
 from .core import (
-    auto_seams, collection_colors, crevice, curve, decal_atlas, id_materials, instances, lod, modeling, rotation, smart_decimate,
+    auto_seams, collection_colors, crevice, curve, decal_atlas, id_materials, intersection_patch, instances, lod, modeling, rotation, smart_decimate,
     text_decal, tube_simplify, unbevel, view_normals,
 )
 from .core.utils import BonkError, is_collection_instance
@@ -281,6 +281,42 @@ class MESH_OT_strip_intersection(BonkOperator, bpy.types.Operator):
         active = context.active_object
         other = next(o for o in context.selected_objects if o.type == 'MESH' and o != active)
         crevice.strip_intersection(active, other, self.thickness)
+
+
+class MESH_OT_intersection_patch(BonkOperator, bpy.types.Operator):
+    bl_idname = "mesh.intersection_patch"
+    bl_label = "Intersection Patch"
+    bl_description = ("Add a rounded fillet patch where the two selected meshes meet, with the "
+                      "active mesh's material at the contact and a cube UV")
+
+    size: FloatProperty(
+        name="Size", description="How far the patch reaches onto each surface",
+        min=0.0001, max=10.0, soft_max=0.5, default=0.02, precision=3, subtype='DISTANCE',
+    )
+    segments: IntProperty(
+        name="Resolution", description="Rows of faces across the rounded patch",
+        min=1, max=32, default=4,
+    )
+
+    @classmethod
+    def poll(cls, context):
+        meshes = [o for o in context.selected_objects if o.type == 'MESH']
+        active = context.active_object
+        return (context.mode == 'OBJECT' and len(meshes) == 2
+                and active is not None and active in meshes)
+
+    def invoke(self, context, event):
+        settings = _settings(context)
+        self.size = settings.patch_size
+        self.segments = settings.patch_segments
+        return self.execute(context)
+
+    def run(self, context):
+        active = context.active_object
+        other = next(o for o in context.selected_objects if o.type == 'MESH' and o != active)
+        patch = intersection_patch.make_patch(context, active, other, self.size, self.segments)
+        material = patch.material_slots[0].material if patch.material_slots else None
+        return f"{patch.name}: {len(patch.data.polygons)} faces, material {material.name if material else 'none'}"
 
 
 class MESH_OT_add_text_decal(BonkOperator, bpy.types.Operator):
@@ -795,6 +831,7 @@ classes = (
     MESH_OT_make_quicklod,
     MESH_OT_make_lodone,
     OBJECT_OT_apply_decals,
+    MESH_OT_intersection_patch,
     MESH_OT_clean_decals,
     MESH_OT_hide_bools,
     MESH_OT_remove_emptymat,
