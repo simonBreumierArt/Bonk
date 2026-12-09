@@ -10,7 +10,7 @@ from bpy.props import (
 from mathutils import Matrix
 
 from .core import (
-    auto_seams, collection_colors, crevice, curve, decal_atlas, id_materials, intersection_patch, instances, lod, modeling, rotation, smart_decimate,
+    auto_seams, collection_colors, crevice, curve, decal_atlas, decal_relink, id_materials, intersection_patch, instances, lod, modeling, rotation, smart_decimate,
     text_decal, tube_simplify, unbevel, view_normals,
 )
 from .core.utils import BonkError, is_collection_instance
@@ -59,10 +59,14 @@ class CollectionOperator(BonkOperator):
 # ---------------------------------------------------------------------------
 
 def _apply_decals_first(context):
-    """Apply Decals on the collection before a LOD build, if enabled; returns its report."""
+    """Before a LOD build: relink DECALmachine decals made on another computer (so
+    Use Atlas finds them), then Apply Decals on the collection if enabled. Returns the
+    reports."""
+    relinked = decal_relink.relink()
+    relink_report = str(relinked) if relinked is not None and (relinked.changed or relinked.unknown) else ""
     if not _settings(context).auto_apply_decals:
-        return ""
-    return decal_atlas.apply_collection_decals(context, context.collection)
+        return relink_report
+    return _join_reports(relink_report, decal_atlas.apply_collection_decals(context, context.collection)) or ""
 
 
 def _join_reports(*reports):
@@ -160,6 +164,20 @@ class OBJECT_OT_apply_decals(BonkOperator, bpy.types.Operator):
 
     def run(self, context):
         return decal_atlas.apply_decals(context, list(context.selected_objects))
+
+
+class OBJECT_OT_relink_decals(BonkOperator, bpy.types.Operator):
+    bl_idname = "object.relink_decals"
+    bl_label = "Relink DECALmachine Decals"
+    bl_description = ("Match every DECALmachine decal of the file to this computer's DECALmachine "
+                      "assets (by library and name): fix the decal UUIDs that differ between "
+                      "computers, so Use Atlas finds them, and repoint missing decal textures")
+
+    def run(self, context):
+        report = decal_relink.relink()
+        if report is None:
+            raise BonkError("DECALmachine is not enabled, or its assets folder is missing")
+        return str(report)
 
 
 # ---------------------------------------------------------------------------
@@ -831,6 +849,7 @@ classes = (
     MESH_OT_make_quicklod,
     MESH_OT_make_lodone,
     OBJECT_OT_apply_decals,
+    OBJECT_OT_relink_decals,
     MESH_OT_intersection_patch,
     MESH_OT_clean_decals,
     MESH_OT_hide_bools,

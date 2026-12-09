@@ -73,6 +73,8 @@ class VIEW3D_PT_bonk_export(BonkPanel, bpy.types.Panel):
         row.prop(settings, "auto_apply_decals", text="Decals", toggle=True, icon='TEXTURE')
         row.prop(settings, "lod_preview", text="Preview", toggle=True, icon='WORKSPACE')
 
+        layout.operator("object.relink_decals", text="Relink DECALmachine Decals", icon='LINKED')
+
 
 class VIEW3D_PT_bonk_bevels(BonkPanel, bpy.types.Panel):
     bl_label = "Bevels"
