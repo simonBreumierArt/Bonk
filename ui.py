@@ -67,6 +67,10 @@ class VIEW3D_PT_bonk_export(BonkPanel, bpy.types.Panel):
 
         row = layout.row(align=True)
         row.prop(settings, "auto_uv", toggle=True)
+        sub = row.row(align=True)
+        sub.active = settings.auto_uv  # only scales the cube unwrap
+        sub.prop(settings, "uv_scale", text="Scale")
+        row = layout.row(align=True)
         row.prop(settings, "delete_inner_faces", text="Delete Inner Faces", toggle=True)
         row = layout.row(align=True)
         row.prop(settings, "pivot_at_cursor", text="Pivot at Cursor", toggle=True)

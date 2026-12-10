@@ -60,6 +60,12 @@ class BONK_PG_settings(bpy.types.PropertyGroup):
         description="Cube unwrap non-ID materials at 10.24 px/cm (needs Texel Density Checker)",
         default=True,
     )
+    uv_scale: FloatProperty(
+        name="UV Scale",
+        description=("Scale applied to the Auto UV cube unwrap of non-ID materials, around UV "
+                     "(0, 0). Above 1 tiles the texture more (denser), below 1 less"),
+        min=0.001, soft_min=0.1, soft_max=10.0, default=1.0, precision=3,
+    )
     delete_inner_faces: BoolProperty(
         name="Delete Inner Faces",
         description=("When building LODs, delete the touching cut faces left by boolean "
