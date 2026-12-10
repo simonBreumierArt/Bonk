@@ -50,13 +50,25 @@ def _ensure_active_edge():
         bmesh.update_edit_mesh(obj.data)
 
 
+def _select_edge_loops():
+    """Select the full loops of the selected edges (Select > Select Loops > Edge Loops).
+
+    Blender 5.2 renamed ``mesh.loop_multi_select(ring=False)`` to
+    ``mesh.select_edge_loop_multi``.
+    """
+    if "select_edge_loop_multi" in dir(bpy.ops.mesh):
+        bpy.ops.mesh.select_edge_loop_multi()
+    else:
+        bpy.ops.mesh.loop_multi_select(ring=False)
+
+
 def reduce_cylinder(factor=2):
     """Keep one loop out of every ``factor`` across the selected edge ring (edit mode)."""
     factor = max(2, int(factor))
     _ensure_active_edge()
     # Pattern along the ring: (factor - 1) loops dissolved, then 1 kept.
     bpy.ops.mesh.select_nth(skip=1, nth=factor - 1, offset=0)
-    bpy.ops.mesh.loop_multi_select(ring=False)
+    _select_edge_loops()
     bpy.ops.mesh.dissolve_edges()
 
 
@@ -182,7 +194,7 @@ def increase_cylinder(factor=2, round_shape=True):
     split locally instead, into ``factor`` loops around themselves.
     """
     factor = max(2, int(factor))
-    bpy.ops.mesh.loop_multi_select(ring=False)
+    _select_edge_loops()
 
     obj = bpy.context.edit_object
     bm = bmesh.from_edit_mesh(obj.data)
