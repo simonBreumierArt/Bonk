@@ -12,10 +12,11 @@ never pile up along the chain:
 1. Loose parts smaller than ``SMALL_PART`` budgets are deleted whole; decal islands
    (strips, text, POM decals: recognised by material) when thinner than
    ``THIN_DECAL`` budgets. Decimate would only turn them into blobs.
-2. The rest of the body is decimated. Decals (strips included) and parts that came
-   from an object with an ID material (``export.KEEP_UV_ATTRIBUTE``: trim sheet and
-   atlas UVs) are left out of it and copied back untouched: collapsing them drags
-   their UVs and stretches the texture, which the measurement below cannot see. (No
+2. The rest of the body is decimated. Decals (strips included) and faces with an ID
+   material (``export.KEEP_UV_ATTRIBUTE``: trim sheet and atlas UVs) are left out of
+   it and copied back untouched: collapsing them drags their UVs and stretches the
+   texture, which the measurement below cannot see. Where such faces were attached to
+   the body, the decimated body is welded back onto them. (No
    feature protection on the body: on a cut
    hard-surface mesh nearly every vertex is on a sharp edge, material border or
    UV seam; the measurement below is what keeps the shape.)
@@ -38,6 +39,7 @@ import bpy
 import numpy as np
 from mathutils import Vector
 from mathutils.bvhtree import BVHTree
+from mathutils.kdtree import KDTree
 
 from .export import KEEP_UV_ATTRIBUTE
 
@@ -120,16 +122,23 @@ def _islands(edges, count):
             return labels
 
 
-def _keep_uv_triangles(mesh):
-    """1.0 for every loop triangle tagged ``KEEP_UV_ATTRIBUTE`` (``_arrays`` order), else 0."""
+def _keep_uv_faces(mesh):
+    """Boolean per face: tagged ``KEEP_UV_ATTRIBUTE`` (ID material)."""
     attribute = mesh.attributes.get(KEEP_UV_ATTRIBUTE)
-    if attribute is None or attribute.domain != 'FACE' or not len(mesh.loop_triangles):
-        return np.zeros(len(mesh.loop_triangles))
+    if attribute is None or attribute.domain != 'FACE':
+        return np.zeros(len(mesh.polygons), dtype=bool)
     faces = np.empty(len(mesh.polygons), dtype=np.int8)
     attribute.data.foreach_get("value", faces)
-    polygon = np.empty(len(mesh.loop_triangles), dtype=np.int64)
-    mesh.loop_triangles.foreach_get("polygon_index", polygon)
-    return (faces[polygon] != 0).astype(np.float64)
+    return faces != 0
+
+
+def _first_vertices(mesh):
+    """Index of the first vertex of every face."""
+    starts = np.empty(len(mesh.polygons), dtype=np.int64)
+    mesh.polygons.foreach_get("loop_start", starts)
+    loop_verts = np.empty(len(mesh.loops), dtype=np.int64)
+    mesh.loops.foreach_get("vertex_index", loop_verts)
+    return loop_verts[starts] if len(starts) else starts
 
 
 class _Parts:
@@ -158,7 +167,10 @@ class _Parts:
         part_area = np.bincount(tri_part, weights=area, minlength=count)
         decal_area = np.bincount(tri_part, weights=area * is_decal, minlength=count)
         self.decal = decal_area > 0.5 * np.maximum(part_area, 1e-30)
-        self.keep_uv = np.bincount(tri_part, weights=_keep_uv_triangles(mesh), minlength=count) > 0
+
+        # Faces kept as they are: ID material faces (their own, not their whole part)
+        self.face_part = self.vertex_part[_first_vertices(mesh)]
+        self.face_keep = _keep_uv_faces(mesh)
 
         # Width of a strip-like island: area / half its outline. The outline is taken
         # with coincident vertices welded, so UV splits inside a strip do not count.
@@ -188,18 +200,21 @@ class _Parts:
         return small | thin
 
 
-def _mesh_of_parts(source, name, vertex_part, parts):
-    """Copy of ``source`` keeping only the loose parts selected by the mask ``parts``."""
+def _mesh_of_faces(source, name, keep):
+    """Copy of ``source`` with only the faces of the mask ``keep`` (and their edges, vertices)."""
     mesh = source.copy()
     mesh.name = name
-    drop = ~parts[vertex_part]
-    if drop.any():
-        bm = bmesh.new()
-        bm.from_mesh(mesh)
-        bm.verts.ensure_lookup_table()
-        bmesh.ops.delete(bm, geom=[bm.verts[i] for i in np.nonzero(drop)[0]], context='VERTS')
-        bm.to_mesh(mesh)
-        bm.free()
+    bm = bmesh.new()
+    bm.from_mesh(mesh)
+    bm.faces.ensure_lookup_table()
+    drop = [bm.faces[i] for i in np.nonzero(~keep)[0]]
+    if drop:
+        bmesh.ops.delete(bm, geom=drop, context='FACES')
+    loose = [v for v in bm.verts if not v.link_faces]
+    if loose:
+        bmesh.ops.delete(bm, geom=loose, context='VERTS')
+    bm.to_mesh(mesh)
+    bm.free()
     return mesh
 
 
@@ -346,11 +361,34 @@ def _finalize_normals(obj):
     triangulate.keep_custom_normals = True
 
 
-def _join(mesh, other):
-    """Append the geometry of ``other`` to ``mesh`` (same material slots)."""
+def _join(mesh, other, weld_distance=0.0):
+    """Append the geometry of ``other`` to ``mesh`` (same material slots).
+
+    With ``weld_distance``, every open-border vertex of ``mesh`` that close to an
+    open-border vertex of ``other`` is merged into it: ``other`` (kept faces) does not
+    move, the decimated body closes onto it.
+    """
     bm = bmesh.new()
     bm.from_mesh(mesh)
+    body_count = len(bm.verts)
     bm.from_mesh(other)
+    if weld_distance > 0:
+        bm.verts.ensure_lookup_table()
+        on_border = [any(e.is_boundary for e in v.link_edges) for v in bm.verts]
+        kept = [v for v in bm.verts[body_count:] if on_border[v.index]]
+        if kept:
+            tree = KDTree(len(kept))
+            for i, v in enumerate(kept):
+                tree.insert(v.co, i)
+            tree.balance()
+            targets = {}
+            for v in bm.verts[:body_count]:
+                if on_border[v.index]:
+                    _co, i, distance = tree.find(v.co)
+                    if i is not None and distance <= weld_distance:
+                        targets[v] = kept[i]
+            if targets:
+                bmesh.ops.weld_verts(bm, targetmap=targets)
     bm.to_mesh(mesh)
     bm.free()
 
@@ -358,13 +396,14 @@ def _join(mesh, other):
 def _build_level(lod1, name, level, budget, parts, upper_tris, rng):
     """Create ``name`` as the lightest acceptable LOD; returns (object, triangle count).
 
-    Decals and ID-material parts are kept out of the decimation (copied as they are, or
-    removed whole) and of the measurement; the body is decimated and measured.
+    Decal parts and ID-material faces are kept out of the decimation (copied as they
+    are, or removed whole with their part) and of the measurement; the body is
+    decimated, measured, then welded back onto the kept faces it was attached to.
     """
-    removed = parts.removed(budget)
-    decals = (parts.decal | parts.keep_uv) & ~removed
-    mesh = _mesh_of_parts(lod1.data, name, parts.vertex_part, ~removed & ~decals)
-    decal_mesh = _mesh_of_parts(lod1.data, name + "_decals", parts.vertex_part, decals) if decals.any() else None
+    alive = ~parts.removed(budget)[parts.face_part]
+    kept = alive & (parts.decal[parts.face_part] | parts.face_keep)
+    mesh = _mesh_of_faces(lod1.data, name, alive & ~kept)
+    decal_mesh = _mesh_of_faces(lod1.data, name + "_decals", kept) if kept.any() else None
     obj = bpy.data.objects.new(name, mesh)
     for col in lod1.users_collection:
         col.objects.link(obj)
@@ -422,7 +461,7 @@ def _build_level(lod1, name, level, budget, parts, upper_tris, rng):
             obj.modifiers.remove(decimate)
 
     if decal_mesh is not None:
-        _join(obj.data, decal_mesh)
+        _join(obj.data, decal_mesh, weld_distance=budget)
         bpy.data.meshes.remove(decal_mesh)
 
     _finalize_normals(obj)

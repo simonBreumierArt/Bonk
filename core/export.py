@@ -106,6 +106,7 @@ def _merge_collection(collection, bevel_reduction):
     bpy.ops.object.make_single_user(object=True, obdata=True, material=False,
                                     animation=False, obdata_animation=False)
     for obj in bpy.context.selected_objects:
+        _clamp_material_indices(obj)
         _clean_uv_layers(obj.data)  # on the copies: the source decals keep their atlas UV layers
         _tag_keep_uv(obj)
         if obj in decal_copies:
@@ -118,18 +119,41 @@ def _merge_collection(collection, bevel_reduction):
     return merged
 
 
+def _clamp_material_indices(obj):
+    """Point faces whose material index has no slot at the last slot, as the viewport shows them.
+
+    Such faces are left behind when a slot is removed without reassigning them. The join
+    maps them to whatever slot of the merged mesh has that index: a random material.
+    """
+    if obj.type != 'MESH' or not obj.material_slots:
+        return
+    last = len(obj.material_slots) - 1
+    polygons = obj.data.polygons
+    indices = [0] * len(polygons)
+    polygons.foreach_get("material_index", indices)
+    if max(indices, default=0) > last:
+        polygons.foreach_set("material_index", [min(i, last) for i in indices])
+
+
 def _tag_keep_uv(obj):
-    """Tag every face of ``obj`` if it has an ID material (before the join loses that).
+    """Tag the faces of ``obj`` that have an ID material (before the join loses that).
 
     ID materials carry hand-made UVs (trim sheets, atlases) that decimation would
-    drag around: ``distance_lod`` copies the loose parts holding tagged faces as they are.
+    drag around: ``distance_lod`` copies the tagged faces as they are and decimates
+    the rest of the mesh around them.
     """
-    if obj.type != 'MESH' or not any(ID_SUFFIX in slot.name for slot in obj.material_slots):
+    if obj.type != 'MESH':
+        return
+    id_slots = [ID_SUFFIX in slot.name for slot in obj.material_slots]
+    if not any(id_slots):
         return
     mesh = obj.data
+    indices = [0] * len(mesh.polygons)
+    mesh.polygons.foreach_get("material_index", indices)
+    last = len(id_slots) - 1
     attribute = mesh.attributes.get(KEEP_UV_ATTRIBUTE) or mesh.attributes.new(
         KEEP_UV_ATTRIBUTE, 'INT8', 'FACE')
-    attribute.data.foreach_set("value", [1] * len(mesh.polygons))
+    attribute.data.foreach_set("value", [int(id_slots[min(i, last)]) for i in indices])
 
 
 def _tag_faces(obj, name):
