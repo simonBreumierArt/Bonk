@@ -25,7 +25,6 @@ DEPTH_BIAS = 1e-3  # pulls the overlay towards the camera, relative to the depth
 _VERTEX = """
 void main()
 {
-    mat4 mvp = viewProj * model;
     vec4 p = mvp * vec4(pos, 1.0);
     vec4 a = mvp * vec4(pa, 1.0);
     vec4 b = mvp * vec4(pb, 1.0);
@@ -64,8 +63,9 @@ def _get_shader():
     global _shader
     if _shader is None:
         info = gpu.types.GPUShaderCreateInfo()
-        info.push_constant('MAT4', "viewProj")
-        info.push_constant('MAT4', "model")
+        # One matrix (view projection x object, made on the CPU): push constants are
+        # only guaranteed up to 128 bytes.
+        info.push_constant('MAT4', "mvp")
         info.push_constant('VEC2', "viewport")
         info.push_constant('FLOAT', "target")
         info.push_constant('FLOAT', "spread")
@@ -138,7 +138,6 @@ def _draw_view():
     gpu.state.depth_mask_set(False)
     gpu.state.blend_set('ALPHA')
     shader.bind()
-    shader.uniform_float("viewProj", view.perspective_matrix)
     shader.uniform_float("viewport", (region.width, region.height))
     shader.uniform_float("target", settings.density_target_px)
     shader.uniform_float("spread", SPREAD)
@@ -148,7 +147,7 @@ def _draw_view():
         batch = _batch(obj, depsgraph)
         if batch is None:
             continue
-        shader.uniform_float("model", obj.matrix_world)
+        shader.uniform_float("mvp", view.perspective_matrix @ obj.matrix_world)
         batch.draw(shader)
     gpu.state.blend_set('NONE')
     gpu.state.depth_test_set('NONE')

@@ -55,8 +55,6 @@ def show(context, lods, object_size):
     window = context.window
     if window is None or bpy.app.background or not lods or object_size <= 0:
         return
-    workspace = _lod_workspace(context, window)
-    window.workspace = workspace  # takes effect on the next window refresh
 
     settings = context.scene.bonk
     settings.density_scope = 'VISIBLE'
@@ -73,7 +71,10 @@ def show(context, lods, object_size):
                  f"{len(obj.data.loop_triangles):,} tris")
         entries.append((obj.name, distance, _Label(title, screen, bounds)))
 
-    steps = _build(window, workspace, entries)
+    # Everything touching the screen happens in the timer, after the operator has
+    # returned: duplicating the workspace while Make LODs is still running made
+    # Blender crash later, when the preview closed areas (ui_handler_panel).
+    steps = _build(window, entries)
 
     def step():
         try:
@@ -141,12 +142,12 @@ class _Label:
         return unreal_screen_size(radius, (center - eye).length, multiple)
 
 
-def _lod_workspace(context, window):
+def _lod_workspace(window):
     workspace = bpy.data.workspaces.get(WORKSPACE_NAME)
     if workspace is not None:
         return workspace
     before = set(bpy.data.workspaces)
-    with context.temp_override(window=window):
+    with bpy.context.temp_override(window=window):
         bpy.ops.workspace.duplicate()
     workspace = next(w for w in bpy.data.workspaces if w not in before)
     workspace.name = WORKSPACE_NAME
@@ -157,7 +158,10 @@ def _lod_workspace(context, window):
 # Layout (generator: each ``yield`` lets the window refresh)
 # ---------------------------------------------------------------------------
 
-def _build(window, workspace, entries):
+def _build(window, entries):
+    workspace = _lod_workspace(window)
+    window.workspace = workspace  # takes effect on the next window refresh
+    yield
     for _ in range(MAX_WAIT_STEPS):
         if window.workspace == workspace:
             break
@@ -168,8 +172,16 @@ def _build(window, workspace, entries):
     screen = window.screen
 
     main = _main_view(screen)
-    for area in [a for a in screen.areas if a != main]:
-        _area_op(bpy.ops.screen.area_close, window, screen, area)
+    # One close per step: closing several areas before the window refreshes leaves
+    # UI handlers pointing at freed panels (crash in ui_handler_panel, seen with an
+    # asset browser area).
+    while True:
+        others = [a for a in screen.areas if a != main]
+        if not others:
+            break
+        if _area_op(bpy.ops.screen.area_close, window, screen, others[0]) != {'FINISHED'}:
+            break
+        yield
     _exit_local_view(window, screen, main)  # split copies would inherit it
     yield
 
