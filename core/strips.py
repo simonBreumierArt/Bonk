@@ -74,7 +74,7 @@ def _strip_mesh(body_bm, offset, name):
 
 
 def create_lod1_with_strips(collection, eps=1e-2, crease_offset=0.15, bevel_reduction=2,
-                            auto_uv=True, pivot_at_cursor=True, delete_inner=False):
+                            auto_uv=True, uv_scale=1.0, pivot_at_cursor=True, delete_inner=False):
     """Build ``<collection>_LOD1`` with slash creases covered by strips.
 
     Only the creases of boolean slashes get strips (see ``slash``): their contact faces
@@ -86,7 +86,7 @@ def create_lod1_with_strips(collection, eps=1e-2, crease_offset=0.15, bevel_redu
     with main_bevels_hidden(collection), collection_suffix(collection, "_LOD1"), \
             slash.slash_faces_tagged(collection):
         lod1 = build_export_mesh(collection, triangulate=False, bevel_reduction=bevel_reduction,
-                                 auto_uv=auto_uv, pivot_at_cursor=pivot_at_cursor)
+                                 auto_uv=auto_uv, uv_scale=uv_scale, pivot_at_cursor=pivot_at_cursor)
 
     with collection_suffix(collection, "_LOD1"):
         make_active(lod1, deselect_others=True)

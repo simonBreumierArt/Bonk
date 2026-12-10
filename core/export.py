@@ -4,6 +4,7 @@ import math
 from contextlib import ExitStack, contextmanager
 
 import bpy
+import numpy as np
 
 from . import instances, slash, uv
 from .utils import (
@@ -213,6 +214,31 @@ def _cube_unwrap_selection():
     set_mode('OBJECT')
 
 
+def _scale_uvs(obj, slot_indices, factor):
+    """Scale the active UV map of the faces using ``slot_indices`` by ``factor``, around (0, 0)."""
+    mesh = obj.data
+    uv_layer = mesh.uv_layers.active
+    if factor == 1.0 or uv_layer is None or not slot_indices:
+        return
+    material = np.empty(len(mesh.polygons), dtype=np.int64)
+    mesh.polygons.foreach_get("material_index", material)
+    faces = np.isin(material, list(slot_indices))
+    if not faces.any():
+        return
+    starts = np.empty(len(mesh.polygons), dtype=np.int64)
+    totals = np.empty(len(mesh.polygons), dtype=np.int64)
+    mesh.polygons.foreach_get("loop_start", starts)
+    mesh.polygons.foreach_get("loop_total", totals)
+    order = np.argsort(starts)  # each polygon's loops are contiguous, from loop_start
+    loops = np.repeat(faces[order], totals[order])
+    uvs = np.empty(len(mesh.loops) * 2, dtype=np.float32)
+    uv_layer.data.foreach_get("uv", uvs)
+    uvs = uvs.reshape(-1, 2)
+    uvs[loops] *= factor
+    uv_layer.data.foreach_set("uv", uvs.ravel())
+    mesh.update()
+
+
 def _move_to_export_collection(obj):
     export_col = bpy.data.collections.get(EXPORT_COLLECTION)
     if export_col is None:
@@ -225,7 +251,7 @@ def _move_to_export_collection(obj):
             col.objects.unlink(obj)
 
 
-def build_export_mesh(collection, triangulate, bevel_reduction=1, auto_uv=True, pivot_at_cursor=True,
+def build_export_mesh(collection, triangulate, bevel_reduction=1, auto_uv=True, uv_scale=1.0, pivot_at_cursor=True,
                       delete_inner=False):
     """Merge ``collection`` into one mesh named after it, moved to the Export collection.
 
@@ -253,6 +279,7 @@ def build_export_mesh(collection, triangulate, bevel_reduction=1, auto_uv=True, 
 
     if auto_uv:
         _cube_unwrap_selection()
+        _scale_uvs(obj, regular_slots, uv_scale)
     else:
         uv.clamp_uv()
 

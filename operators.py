@@ -101,6 +101,7 @@ class LodOperator(CollectionOperator):
             bevel_reduction=self.bevel_reduction,
             use_strips=settings.use_strips,
             auto_uv=settings.auto_uv,
+            uv_scale=settings.uv_scale,
             pivot_at_cursor=settings.pivot_at_cursor,
             delete_inner=settings.delete_inner_faces,
         )
@@ -114,7 +115,7 @@ class MESH_OT_hide_export(CollectionOperator, bpy.types.Operator):
     def run(self, context):
         settings = _settings(context)
         decals = _apply_decals_first(context)
-        lod.make_lod0(context.collection, auto_uv=settings.auto_uv,
+        lod.make_lod0(context.collection, auto_uv=settings.auto_uv, uv_scale=settings.uv_scale,
                       pivot_at_cursor=settings.pivot_at_cursor,
                       delete_inner=settings.delete_inner_faces)
         return _join_reports(decals)
