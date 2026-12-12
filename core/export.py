@@ -206,10 +206,12 @@ def _cube_unwrap_selection():
     td = getattr(bpy.context.scene, "td", None)
     if td is None:
         raise BonkError("Auto UV needs the 'Texel Density Checker' add-on")
-    td['texture_size'] = 2  # 2048
+    td['texture_size'] = 2  # 2048 (third item in both the 2023 add-on and the 2025 extension)
     set_mode('EDIT')
     bpy.ops.uv.cube_project(cube_size=2)
-    bpy.ops.object.preset_set(td_value=TEXEL_DENSITY)
+    # Set the value directly: the preset operator was renamed (object.preset_set ->
+    # object.texel_density_preset_set) in the extension version, texel_density_set wasn't.
+    td.density_set = TEXEL_DENSITY
     bpy.ops.object.texel_density_set()
     set_mode('OBJECT')
 
