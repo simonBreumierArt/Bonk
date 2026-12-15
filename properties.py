@@ -57,13 +57,14 @@ class BONK_PG_settings(bpy.types.PropertyGroup):
     )
     auto_uv: BoolProperty(
         name="Auto UV",
-        description="Cube unwrap non-ID materials at 10.24 px/cm (needs Texel Density Checker)",
+        description=("Box-project non-ID materials on the world axes at 10.24 px/cm (2K texture): "
+                     "the same surface gets the same UVs in every LOD"),
         default=True,
     )
     uv_scale: FloatProperty(
         name="UV Scale",
-        description=("Scale applied to the Auto UV cube unwrap of non-ID materials, around UV "
-                     "(0, 0). Above 1 tiles the texture more (denser), below 1 less"),
+        description=("Scale of the Auto UV projection of non-ID materials, around UV (0, 0). "
+                     "Above 1 tiles the texture more (denser), below 1 less"),
         min=0.001, soft_min=0.1, soft_max=10.0, default=1.0, precision=3,
     )
     delete_inner_faces: BoolProperty(

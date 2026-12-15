@@ -16,7 +16,9 @@ from .utils import (
 EXPORT_COLLECTION = "Export"
 ID_SUFFIX = "_id"
 KEEP_UV_ATTRIBUTE = "bonk_keep_uv"  # face tag: comes from an object with an ID material
-TEXEL_DENSITY = "10.24"  # px/cm, at 2K
+TEXEL_DENSITY = 10.24  # px/cm
+TEXTURE_SIZE = 2048  # px
+UV_PER_METER = TEXEL_DENSITY * 100.0 / TEXTURE_SIZE  # 0.5: Auto UV scale
 
 
 def reduce_bevels(obj, factor):
@@ -201,42 +203,62 @@ def _select_faces_of_slots(obj, slot_indices):
     set_mode('OBJECT')
 
 
-def _cube_unwrap_selection():
-    """Cube project the selected faces and set texel density (Texel Density Checker add-on)."""
-    td = getattr(bpy.context.scene, "td", None)
-    if td is None:
-        raise BonkError("Auto UV needs the 'Texel Density Checker' add-on")
-    td['texture_size'] = 2  # 2048 (third item in both the 2023 add-on and the 2025 extension)
-    set_mode('EDIT')
-    bpy.ops.uv.cube_project(cube_size=2)
-    # Set the value directly: the preset operator was renamed (object.preset_set ->
-    # object.texel_density_preset_set) in the extension version, texel_density_set wasn't.
-    td.density_set = TEXEL_DENSITY
-    bpy.ops.object.texel_density_set()
-    set_mode('OBJECT')
+# World axes each face is projected on, by the axis and sign of its normal: (u, v)
+# as (axis, sign) pairs, chosen so no face is mirrored.
+_BOX_AXES = {
+    (0, 1): ((1, 1), (2, 1)), (0, -1): ((1, -1), (2, 1)),
+    (1, 1): ((0, -1), (2, 1)), (1, -1): ((0, 1), (2, 1)),
+    (2, 1): ((0, 1), (1, 1)), (2, -1): ((0, 1), (1, -1)),
+}
 
 
-def _scale_uvs(obj, slot_indices, factor):
-    """Scale the active UV map of the faces using ``slot_indices`` by ``factor``, around (0, 0)."""
+def _box_project(obj, slot_indices, scale=1.0):
+    """Box-project the faces using ``slot_indices`` on the world axes, at the export density.
+
+    UV = world position x ``UV_PER_METER`` x ``scale`` (10.24 px/cm on a 2K texture at
+    scale 1), each face on the plane of its normal's main axis. Nothing depends on the
+    rest of the mesh, so a face gets the same UVs in every LOD it appears in (the cube
+    projection + Texel Density Checker it replaces rescaled islands and pivoted around
+    the selection: LOD0 and LOD1 came out different). The mesh must be in world space
+    (``_merge_collection`` applies the transforms).
+    """
     mesh = obj.data
-    uv_layer = mesh.uv_layers.active
-    if factor == 1.0 or uv_layer is None or not slot_indices:
+    if not slot_indices or not len(mesh.polygons):
         return
-    material = np.empty(len(mesh.polygons), dtype=np.int64)
+    uv_layer = mesh.uv_layers.active or mesh.uv_layers.new(name="UVMap")
+    count = len(mesh.polygons)
+    material = np.empty(count, dtype=np.int64)
     mesh.polygons.foreach_get("material_index", material)
     faces = np.isin(material, list(slot_indices))
     if not faces.any():
         return
-    starts = np.empty(len(mesh.polygons), dtype=np.int64)
-    totals = np.empty(len(mesh.polygons), dtype=np.int64)
+    normals = np.empty(count * 3, dtype=np.float64)
+    mesh.polygons.foreach_get("normal", normals)
+    normals = normals.reshape(-1, 3)
+    starts = np.empty(count, dtype=np.int64)
+    totals = np.empty(count, dtype=np.int64)
     mesh.polygons.foreach_get("loop_start", starts)
     mesh.polygons.foreach_get("loop_total", totals)
     order = np.argsort(starts)  # each polygon's loops are contiguous, from loop_start
-    loops = np.repeat(faces[order], totals[order])
+    loop_face = np.repeat(order, totals[order])
+
+    co = np.empty(len(mesh.vertices) * 3, dtype=np.float64)
+    mesh.vertices.foreach_get("co", co)
+    loop_vert = np.empty(len(mesh.loops), dtype=np.int64)
+    mesh.loops.foreach_get("vertex_index", loop_vert)
+    loop_co = co.reshape(-1, 3)[loop_vert]
+
+    axis = np.argmax(np.abs(normals), axis=1)
+    sign = np.where(normals[np.arange(count), axis] >= 0, 1, -1)
     uvs = np.empty(len(mesh.loops) * 2, dtype=np.float32)
     uv_layer.data.foreach_get("uv", uvs)
     uvs = uvs.reshape(-1, 2)
-    uvs[loops] *= factor
+    factor = UV_PER_METER * scale
+    selected = faces[loop_face]
+    for (a, s), ((ua, us), (va, vs)) in _BOX_AXES.items():
+        loops = selected & (axis[loop_face] == a) & (sign[loop_face] == s)
+        uvs[loops, 0] = us * loop_co[loops, ua] * factor
+        uvs[loops, 1] = vs * loop_co[loops, va] * factor
     uv_layer.data.foreach_set("uv", uvs.ravel())
     mesh.update()
 
@@ -277,12 +299,10 @@ def build_export_mesh(collection, triangulate, bevel_reduction=1, auto_uv=True, 
 
     # Only faces with regular (non-ID) materials get re-unwrapped.
     regular_slots = _resolve_id_materials(obj)
-    _select_faces_of_slots(obj, regular_slots)
-
     if auto_uv:
-        _cube_unwrap_selection()
-        _scale_uvs(obj, regular_slots, uv_scale)
+        _box_project(obj, regular_slots, uv_scale)
     else:
+        _select_faces_of_slots(obj, regular_slots)
         uv.clamp_uv()
 
     if triangulate:
