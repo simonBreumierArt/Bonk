@@ -59,6 +59,9 @@ class VIEW3D_PT_bonk_export(BonkPanel, bpy.types.Panel):
         row.prop(settings, "lod_count", text="LODs")
         row.prop(settings, "lod_pixel_error", text="Px Error")
         row = col.row(align=True)
+        row.active = settings.lod_count > 2  # LOD1's switch size is measured, not set
+        row.prop(settings, "lod_last_screen", text="Last LOD Screen")
+        row = col.row(align=True)
         row.prop(settings, "use_strips", text="Strips", toggle=True)
         row = col.row(align=True)
         row.active = settings.use_strips  # only used by strip generation

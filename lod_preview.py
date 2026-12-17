@@ -1,10 +1,15 @@
 """LOD preview workspace: one 3D view per LOD, each seen from its switch distance.
 
-After Make LODs, a "LOD" workspace is shown (created on first use by duplicating the
-current one) and its screen is rebuilt: every area but the main 3D view is closed,
-the view is split into a grid with one cell per LOD, and each cell shows its LOD alone
-(local view) from the distance at which it switches in, i.e. where the object covers
-``distance_lod.screen_size(level)`` of the view height (LOD0: the full height).
+After Make LODs, the "LOD" workspace (created on first use by duplicating the current
+one) is rebuilt: every area but the main 3D view is closed, the view is split into a
+grid with one cell per LOD, and each cell shows its LOD alone (local view) from the
+distance at which it switches in, i.e. where the object covers that LOD's screen size
+(``distance_lod.screen_sizes``) of the view height (LOD0: the full height).
+
+With the Preview option the user is left in that workspace, with the triangle density
+overlay switched off; without it, the workspace is still rebuilt (ready to look at
+later), then the window goes back to the workspace it was in and the density overlay is
+left as it was. The views are kept clean either way: no sidebar (N panel), no overlays.
 
 Each view's lens is set so its vertical field of view is ``distance_lod.REPORT_FOV``,
 the angle the distances in the Make LODs report are computed for. Blender's viewport
@@ -12,9 +17,6 @@ camera has a 72 mm sensor (36 mm with a x2 zoom), fitted to the longer side of t
 
 Screen operators only see their result after the window has been refreshed, so the
 layout is built by a generator stepped by a timer, one change per step.
-
-The triangle density overlay is switched on for every visible object, so each view
-shows how dense its LOD is on screen at that distance.
 
 Each view is labelled with the Unreal "Screen Size" to enter for its LOD, computed the
 way Unreal does (``ComputeBoundsScreenSize``): the diameter of the mesh's bounding
@@ -37,7 +39,8 @@ from .core import distance_lod
 WORKSPACE_NAME = "LOD"
 VIEWPORT_SENSOR = 72.0  # mm: DEFAULT_SENSOR_WIDTH (36) times the perspective zoom (2)
 STEP = 0.05  # seconds between two layout steps
-MAX_WAIT_STEPS = 40  # steps to wait for the workspace switch before giving up
+MAX_WAIT_STEPS = 200  # steps to wait for the workspace switch before giving up (10 s: the
+#                       first switch after Blender starts can be slow, shaders compiling)
 
 MIN_DISTANCE = 0.01  # m: Unreal clamps the distance to 1 cm
 LINE_HEIGHT = 18
@@ -50,21 +53,24 @@ _handlers = []
 # Entry point
 # ---------------------------------------------------------------------------
 
-def show(context, lods, object_size):
-    """Show ``lods`` (``[(level, object)]``, LOD0 first) in the LOD workspace."""
+def show(context, lods, object_size, preview=True):
+    """Lay out ``lods`` (``[(level, object, screen_size)]``, LOD0 first) in the LOD workspace.
+
+    ``preview``: stay in that workspace, density overlay off. Otherwise the
+    window returns to the current workspace once the layout is built.
+    """
     window = context.window
     if window is None or bpy.app.background or not lods or object_size <= 0:
         return
 
-    settings = context.scene.bonk
-    settings.density_scope = 'VISIBLE'
-    settings.show_tri_density = True
+    if preview:
+        context.scene.bonk.show_tri_density = False  # clean views: the shading is what matters
 
     bounds = _BoundsSphere(lods[0][1])  # Unreal bounds come from LOD0, for every LOD
     entries = []
-    for level, obj in lods:
+    for level, obj, screen_size in lods:
         obj.data.calc_loop_triangles()
-        distance = distance_lod.switch_distance(level, object_size)
+        distance = distance_lod.switch_distance(screen_size, object_size)
         screen = unreal_screen_size(bounds.radius, distance,
                                     0.5 / math.tan(distance_lod.REPORT_FOV * 0.5))
         title = (f"LOD{level}   switch at {distance:.1f} m   "
@@ -74,7 +80,7 @@ def show(context, lods, object_size):
     # Everything touching the screen happens in the timer, after the operator has
     # returned: duplicating the workspace while Make LODs is still running made
     # Blender crash later, when the preview closed areas (ui_handler_panel).
-    steps = _build(window, entries)
+    steps = _build(window, entries, return_to=None if preview else window.workspace)
 
     def step():
         try:
@@ -158,7 +164,12 @@ def _lod_workspace(window):
 # Layout (generator: each ``yield`` lets the window refresh)
 # ---------------------------------------------------------------------------
 
-def _build(window, entries):
+def _build(window, entries, return_to=None):
+    """Build the layout; with ``return_to``, switch back to that workspace at the end.
+
+    The screen operators need the LOD workspace to be the window's, so it is shown
+    while being built even when the user is to be taken back.
+    """
     workspace = _lod_workspace(window)
     window.workspace = workspace  # takes effect on the next window refresh
     yield
@@ -168,6 +179,17 @@ def _build(window, entries):
         yield
     else:
         return
+    try:
+        yield from _layout(window, entries)
+    finally:
+        if return_to is not None and return_to != workspace:
+            try:
+                window.workspace = return_to
+            except ReferenceError:  # the workspace was deleted meanwhile
+                pass
+
+
+def _layout(window, entries):
     yield  # let the new screen get its geometry
     screen = window.screen
 
@@ -279,6 +301,8 @@ def _show_object(window, screen, area, view_layer, obj, distance, label):
     region = _window_region(area)
     space.lens = _lens_for_vertical_fov(region.width, region.height, distance_lod.REPORT_FOV)
     space.clip_end = max(space.clip_end, 4.0 * distance)
+    space.show_region_ui = False  # no N panel
+    space.overlay.show_overlays = False
     view = space.region_3d
     view.view_perspective = 'PERSP'
     view.view_location = label.bounds.center  # Unreal measures from the bounds origin
@@ -310,10 +334,19 @@ def _draw_label():
     blf.enable(font, blf.SHADOW)
     blf.shadow(font, 3, 0.0, 0.0, 0.0, 0.8)
     lines = label.lines(context.region_data)
-    for i, text in enumerate(reversed(lines)):  # bottom up, above the density legend
-        blf.position(font, 20, 70 + i * LINE_HEIGHT, 0)
+    left = 20 + _toolbar_width(context.area)
+    for i, text in enumerate(reversed(lines)):  # bottom up
+        blf.position(font, left, 70 + i * LINE_HEIGHT, 0)
         blf.draw(font, text)
     blf.disable(font, blf.SHADOW)
+
+
+def _toolbar_width(area):
+    """Width of the toolbar drawn over the view (region overlap), 0 when hidden."""
+    if area is None:
+        return 0
+    tools = next((r for r in area.regions if r.type == 'TOOLS'), None)
+    return tools.width if tools is not None and tools.width > 1 else 0
 
 
 def register():

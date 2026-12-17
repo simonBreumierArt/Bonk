@@ -87,10 +87,21 @@ class BONK_PG_settings(bpy.types.PropertyGroup):
     )
     lod_count: IntProperty(
         name="LOD num",
-        description=("Maximum number of LODs (LOD0 included). LOD n is built for 1/2^n of the "
-                     "screen height; fewer LODs are made when another one would not pay off"),
+        description=("Number of LODs made, LOD0 included. LOD1 switches in once the main bevels "
+                     "it removes are thinner than the pixel error on screen, and the last LOD below "
+                     "Last LOD Screen; more LODs split that range in smaller steps, so each LOD "
+                     "changes less than the previous one"),
         min=2, max=9,
         default=4,
+    )
+    lod_last_screen: FloatProperty(
+        name="Last LOD",
+        description=("Screen size (share of the screen height) below which the last LOD is shown. "
+                     "Lower gives a lighter last LOD"),
+        min=1.0, max=50.0,
+        default=12.5,
+        precision=1,
+        subtype='PERCENTAGE',
     )
     lod_pixel_error: FloatProperty(
         name="Pixel Error",
@@ -157,9 +168,10 @@ class BONK_PG_settings(bpy.types.PropertyGroup):
     )
     lod_preview: BoolProperty(
         name="Preview Workspace",
-        description=("After Make LODs, show every LOD side by side in the \"LOD\" workspace, "
-                     "each from its switch distance, with the triangle density overlay"),
-        default=True,
+        description=("After Make LODs, switch to the \"LOD\" workspace (every LOD side by side, "
+                     "each from its switch distance) with the triangle density overlay on. "
+                     "Off: the workspace is still updated, but you stay where you are"),
+        default=False,
     )
     ui_tab: EnumProperty(
         name="Tab",

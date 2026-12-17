@@ -1,5 +1,6 @@
 """Small helpers shared by the backend modules."""
 
+import os
 from contextlib import contextmanager
 
 import bpy
@@ -133,16 +134,48 @@ def add_modifier_op(obj, mod_type, **op_kwargs):
     return next(mod for mod in obj.modifiers if mod.name not in before)
 
 
-def add_smooth_by_angle():
-    bpy.ops.object.modifier_add_node_group(
-        asset_library_type='ESSENTIALS',
-        asset_library_identifier="",
-        relative_asset_identifier="geometry_nodes\\smooth_by_angle.blend\\NodeTree\\Smooth by Angle",
-    )
+SMOOTH_BY_ANGLE = "Smooth by Angle"
+# Where Blender ships the node group: one file per asset up to 4.x, one essentials file from 5.0.
+_ESSENTIALS_FILES = ("geometry_nodes/smooth_by_angle.blend", "nodes/geometry_nodes_essentials.blend")
+
+
+def _smooth_by_angle_group():
+    """The "Smooth by Angle" node group: the file's own, else appended from Blender's essentials."""
+    group = bpy.data.node_groups.get(SMOOTH_BY_ANGLE)
+    if group is not None and group.bl_idname == 'GeometryNodeTree':
+        return group
+    assets = bpy.utils.system_resource('DATAFILES', path="assets")
+    for relative in _ESSENTIALS_FILES:
+        path = os.path.join(assets, *relative.split("/"))
+        if not os.path.isfile(path):
+            continue
+        with bpy.data.libraries.load(path, link=False) as (src, dst):
+            if SMOOTH_BY_ANGLE not in src.node_groups:
+                continue
+            before = set(bpy.data.node_groups)
+            dst.node_groups = [SMOOTH_BY_ANGLE]
+        new = [g for g in bpy.data.node_groups if g not in before]
+        if new:
+            return new[0]
+    return None
+
+
+def add_smooth_by_angle(obj):
+    """Add a Smooth by Angle modifier (default 30 degrees) to ``obj``.
+
+    Through the data API: the asset operator silently did nothing when called from
+    inside another operator (Make LODs), leaving LOD1 smooth over its hard corners.
+    """
+    group = _smooth_by_angle_group()
+    if group is None:
+        raise BonkError("Blender's 'Smooth by Angle' node group could not be found")
+    mod = obj.modifiers.new(name=SMOOTH_BY_ANGLE, type='NODES')
+    mod.node_group = group
+    return mod
 
 
 def finalize_lod_shading(obj):
     """Smooth by Angle + Triangulate, then drop custom normals (common LOD tail)."""
-    add_smooth_by_angle()
+    add_smooth_by_angle(obj)
     add_modifier(obj, 'TRIANGULATE', keep_custom_normals=True)
     bpy.ops.mesh.customdata_custom_splitnormals_clear()

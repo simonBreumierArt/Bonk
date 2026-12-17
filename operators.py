@@ -124,17 +124,18 @@ class MESH_OT_hide_export(CollectionOperator, bpy.types.Operator):
 class MESH_OT_make_quicklod(LodOperator, bpy.types.Operator):
     bl_idname = "mesh.make_quicklod"
     bl_label = "Make LODs"
-    bl_description = ("Build LOD0, LOD1, then LODs that each drop what is too small to be seen "
-                      "at half the previous screen size")
+    bl_description = ("Build exactly the requested number of LODs: LOD0, LOD1, then LODs that each "
+                      "drop what is too small to be seen at their screen size, spread from LOD1's "
+                      "switch size (main bevels under a pixel) down to the last LOD's screen size")
 
     def run(self, context):
         settings = _settings(context)
         decals = _apply_decals_first(context)
         summary, lods, size = lod.make_lods(context.collection, settings.lod_count,
                                             pixel_error=settings.lod_pixel_error,
+                                            last_screen_size=settings.lod_last_screen / 100.0,
                                             **self._common_kwargs(context))
-        if settings.lod_preview:
-            lod_preview.show(context, lods, size)
+        lod_preview.show(context, lods, size, preview=settings.lod_preview)
         return _join_reports(decals, summary)
 
 
